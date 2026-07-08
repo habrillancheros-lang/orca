@@ -25,7 +25,11 @@ function shouldIgnoreRemoteSelection(commandPath: string[]): boolean {
   )
 }
 
-export async function main(argv = process.argv.slice(2), cwd = process.cwd()): Promise<void> {
+function getDefaultCliCwd(): string {
+  return process.env.ORCA_CLI_CWD || process.cwd()
+}
+
+export async function main(argv = process.argv.slice(2), cwd = getDefaultCliCwd()): Promise<void> {
   if (argv[0] === 'agent-teams-tmux') {
     await runAgentTeamsTmuxShim(argv.slice(1))
     return
