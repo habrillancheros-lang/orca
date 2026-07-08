@@ -87,6 +87,8 @@ function teardownSubscription(senderId: number, subscriptionId: string): void {
 }
 
 function teardownAllForSender(senderId: number): void {
+  // The destroyed event can arrive before async subscription setup stores a watcher.
+  senderCleanupRegistered.delete(senderId)
   const bySubId = liveSubscriptions.get(senderId)
   if (!bySubId) {
     return
@@ -95,7 +97,6 @@ function teardownAllForSender(senderId: number): void {
     live.subscription.unsubscribe()
   }
   liveSubscriptions.delete(senderId)
-  senderCleanupRegistered.delete(senderId)
 }
 
 function registerSenderCleanup(sender: WebContents): void {
@@ -153,6 +154,11 @@ export function clearNativeChatSubscriptions(): void {
   for (const senderId of senderIds) {
     teardownAllForSender(senderId)
   }
+  senderCleanupRegistered.clear()
+}
+
+export function _getNativeChatSenderCleanupCountForTest(): number {
+  return senderCleanupRegistered.size
 }
 
 export function registerNativeChatHandlers(): void {
