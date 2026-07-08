@@ -201,12 +201,14 @@ export function ProviderPanel({
   p,
   inverted = false,
   className,
-  showResetCredits = true
+  showResetCredits = true,
+  showUsed = false
 }: {
   p: ProviderRateLimits | null
   inverted?: boolean
   className?: string
   showResetCredits?: boolean
+  showUsed?: boolean
 }): React.JSX.Element {
   const textClass = inverted ? 'text-background' : 'text-foreground'
   const mutedClass = inverted ? 'text-background/60' : 'text-muted-foreground'
@@ -277,6 +279,7 @@ export function ProviderPanel({
       return null
     }
     const leftPct = Math.max(0, Math.round(100 - w.usedPercent))
+    const shownPct = showUsed ? Math.min(100, Math.max(0, Math.round(w.usedPercent))) : leftPct
     const resetLabel = w.resetsAt ? formatResetCountdown(w.resetsAt - Date.now()) : null
 
     return (
@@ -285,13 +288,15 @@ export function ProviderPanel({
         <div className={`h-[6px] w-full overflow-hidden rounded-full ${emptyBarClass}`}>
           <div
             className={`h-full rounded-full ${barColor(leftPct)} transition-all duration-300`}
-            style={{ width: `${Math.min(100, Math.max(0, leftPct))}%` }}
+            style={{ width: `${shownPct}%` }}
           />
         </div>
         <div className={`flex justify-between ${mutedClass}`}>
           <span>
-            {leftPct}
-            {translate('auto.components.status.bar.tooltip.cedb7b99e3', '% left')}
+            {shownPct}
+            {showUsed
+              ? translate('auto.components.status.bar.tooltip.percentUsed', '% used')
+              : translate('auto.components.status.bar.tooltip.cedb7b99e3', '% left')}
           </span>
           {resetLabel && <span>{resetLabel}</span>}
         </div>

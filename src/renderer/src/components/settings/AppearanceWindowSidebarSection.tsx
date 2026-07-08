@@ -58,6 +58,8 @@ export function AppearanceWindowSidebarSection({
   const isSearching = normalizeSettingsSearchQuery(searchQuery).length > 0
   const statusBarItems = useAppStore((state) => state.statusBarItems)
   const toggleStatusBarItem = useAppStore((state) => state.toggleStatusBarItem)
+  const usageShowUsed = useAppStore((state) => state.usageShowUsed)
+  const setUsageShowUsed = useAppStore((state) => state.setUsageShowUsed)
   const recordFeatureInteraction = useAppStore((state) => state.recordFeatureInteraction)
   const setWorktreeCardMode = useAppStore((state) => state.setWorktreeCardMode)
   const visibleStatusBarToggles = useAvailableStatusBarToggles(getStatusBarToggles())
@@ -86,12 +88,27 @@ export function AppearanceWindowSidebarSection({
       keywords: toggle.keywords
     })
   )
+  const usageDisplayTitle = translate(
+    'auto.components.settings.AppearancePane.usageShowUsedTitle',
+    'Show usage as % used'
+  )
+  const usageDisplayDescription = translate(
+    'auto.components.settings.AppearancePane.usageShowUsedDescription',
+    'Report session usage as percent used instead of percent left.'
+  )
+  const usageDisplayKeywords = ['usage', 'used', 'remaining', 'left', 'percent']
+  const usageDisplayMatches = matchesSettingsSearch(searchQuery, {
+    title: usageDisplayTitle,
+    description: usageDisplayDescription,
+    keywords: usageDisplayKeywords
+  })
   const sidebarAdvancedMatches = matchesSettingsSearch(searchQuery, [
     workspaceCardLayoutEntry,
     ...sidebarEntries
   ])
   const fileExplorerAdvancedMatches = matchesSettingsSearch(searchQuery, layoutEntries)
-  const showStatusBarControls = !isSearching || statusBarSectionMatches || statusBarControlMatches
+  const showStatusBarControls =
+    !isSearching || statusBarSectionMatches || statusBarControlMatches || usageDisplayMatches
   const showSidebarAdvanced = !isSearching || sidebarAdvancedMatches
   const showFileExplorerAdvanced = !isSearching || fileExplorerAdvancedMatches
   const showAdvanced = showSidebarAdvanced || showFileExplorerAdvanced
@@ -112,7 +129,12 @@ export function AppearanceWindowSidebarSection({
         <SearchableSetting
           title={statusBarTitle}
           keywords={statusBarKeywords}
-          forceVisible={forceVisiblePrimary || statusBarSectionMatches || statusBarControlMatches}
+          forceVisible={
+            forceVisiblePrimary ||
+            statusBarSectionMatches ||
+            statusBarControlMatches ||
+            usageDisplayMatches
+          }
         >
           <SettingsRow label={statusBarTitle} description={statusBarDescription} control={null} />
           {showStatusBarControls ? (
@@ -139,6 +161,19 @@ export function AppearanceWindowSidebarSection({
                   </SearchableSetting>
                 )
               })}
+              <SearchableSetting
+                title={usageDisplayTitle}
+                description={usageDisplayDescription}
+                keywords={usageDisplayKeywords}
+              >
+                <SettingsSwitchRow
+                  label={usageDisplayTitle}
+                  description={usageDisplayDescription}
+                  checked={usageShowUsed}
+                  onChange={() => setUsageShowUsed(!usageShowUsed)}
+                  ariaLabel={usageDisplayTitle}
+                />
+              </SearchableSetting>
             </div>
           ) : null}
         </SearchableSetting>

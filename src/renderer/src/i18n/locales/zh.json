@@ -2941,7 +2941,8 @@
             "f077f586db": "不再询问",
             "c0e972d726": "取消",
             "06741a2f3d": "打开 MiniMax 使用量详情",
-            "3bbf140864": "MiniMax 使用量"
+            "3bbf140864": "MiniMax 使用量",
+            "showUsedToggle": "显示已用百分比而非剩余百分比"
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "连接账户",
@@ -3100,7 +3101,8 @@
             "42fdd4da1d": "正在刷新 Claude 登录。智能体会话可能仍处于登录状态。",
             "c06c1d215d": "由于网络请求失败，无法刷新 Claude 用量。",
             "cabdc2a9e0": "无法读取 Claude 登录凭据。",
-            "a7517cccb6": "Claude 用量目前不可用。"
+            "a7517cccb6": "Claude 用量目前不可用。",
+            "percentUsed": "% 已用"
           },
           "SshTargetStatusRow": {
             "sshHost": "SSH 主机"
@@ -4812,7 +4814,9 @@
           "windowSidebarSummary": "侧边栏、状态栏和文件浏览器",
           "statusBarCount": "显示 {{value0}} 个指示器。",
           "gitIgnoredGlossary": "与 .gitignore 匹配的文件。",
-          "statusBarDescription": "选择状态栏中显示哪些指示器。"
+          "statusBarDescription": "选择状态栏中显示哪些指示器。",
+          "usageShowUsedTitle": "以已用百分比显示用量",
+          "usageShowUsedDescription": "将会话用量显示为已用百分比而非剩余百分比。"
         },
         "AutoRenameBranchFromWorkSetting": {
           "1626524572": "Nautilus",

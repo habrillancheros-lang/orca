@@ -886,12 +886,12 @@ function ClaudeSwitcherMenu({
 // Mini progress bar (shows remaining capacity, grey)
 // ---------------------------------------------------------------------------
 
-function MiniBar({ leftPct }: { leftPct: number }): React.JSX.Element {
+function MiniBar({ fillPct }: { fillPct: number }): React.JSX.Element {
   return (
     <div className="w-[48px] h-[6px] rounded-full bg-muted overflow-hidden flex-shrink-0">
       <div
         className="h-full rounded-full transition-all duration-300 bg-muted-foreground/40"
-        style={{ width: `${Math.min(100, Math.max(0, leftPct))}%` }}
+        style={{ width: `${Math.min(100, Math.max(0, fillPct))}%` }}
       />
     </div>
   )
@@ -908,11 +908,15 @@ export function InlineUsageBars({
   limits: ProviderRateLimits
   isFetching: boolean
 }): React.JSX.Element {
+  const showUsed = useAppStore((s) => s.usageShowUsed)
   const usageWindows = [
     limits.session
       ? {
           key: 'session',
           left: Math.max(0, Math.round(100 - limits.session.usedPercent)),
+          shown: showUsed
+            ? Math.min(100, Math.max(0, Math.round(limits.session.usedPercent)))
+            : Math.max(0, Math.round(100 - limits.session.usedPercent)),
           label: translate('auto.components.status.bar.StatusBar.d79c3362c4', '% 5h')
         }
       : null,
@@ -920,6 +924,9 @@ export function InlineUsageBars({
       ? {
           key: 'weekly',
           left: Math.max(0, Math.round(100 - limits.weekly.usedPercent)),
+          shown: showUsed
+            ? Math.min(100, Math.max(0, Math.round(limits.weekly.usedPercent)))
+            : Math.max(0, Math.round(100 - limits.weekly.usedPercent)),
           label: translate('auto.components.status.bar.StatusBar.5c938d39ac', '% wk')
         }
       : null,
@@ -927,10 +934,16 @@ export function InlineUsageBars({
       ? {
           key: 'fableWeekly',
           left: Math.max(0, Math.round(100 - limits.fableWeekly.usedPercent)),
+          shown: showUsed
+            ? Math.min(100, Math.max(0, Math.round(limits.fableWeekly.usedPercent)))
+            : Math.max(0, Math.round(100 - limits.fableWeekly.usedPercent)),
           label: translate('auto.components.status.bar.StatusBar.54e8d6bb2d', '% Fable')
         }
       : null
-  ].filter((window): window is { key: string; left: number; label: string } => window !== null)
+  ].filter(
+    (window): window is { key: string; left: number; shown: number; label: string } =>
+      window !== null
+  )
 
   return (
     <div
@@ -944,11 +957,11 @@ export function InlineUsageBars({
           <div className="h-[4px] min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
             <div
               className={`h-full rounded-full ${barColor(window.left)}`}
-              style={{ width: `${window.left}%` }}
+              style={{ width: `${window.shown}%` }}
             />
           </div>
           <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
-            {window.left}
+            {window.shown}
             {window.label}
           </span>
         </div>
@@ -1025,11 +1038,21 @@ function InlineUsageSkeleton(): React.JSX.Element {
 // Window label (shows percent remaining)
 // ---------------------------------------------------------------------------
 
-function WindowLabel({ w, label }: { w: RateLimitWindow; label: string }): React.JSX.Element {
-  const left = Math.max(0, Math.round(100 - w.usedPercent))
+function WindowLabel({
+  w,
+  label,
+  showUsed
+}: {
+  w: RateLimitWindow
+  label: string
+  showUsed: boolean
+}): React.JSX.Element {
+  const shown = showUsed
+    ? Math.min(100, Math.max(0, Math.round(w.usedPercent)))
+    : Math.max(0, Math.round(100 - w.usedPercent))
   return (
     <span className="tabular-nums">
-      {left}% {label}
+      {shown}% {label}
     </span>
   )
 }
@@ -1051,6 +1074,7 @@ function ProviderSegment({
 }): React.JSX.Element {
   const provider = p?.provider ?? 'claude'
   const statusLabel = p ? getProviderUsageStatusLabel(p) : ''
+  const showUsed = useAppStore((s) => s.usageShowUsed)
 
   // Idle / initial load
   if (!p || p.status === 'idle') {
@@ -1102,17 +1126,22 @@ function ProviderSegment({
         <ProviderIcon provider={provider} />
         {visibleBuckets.map((bucket, i) => {
           const left = Math.max(0, Math.round(100 - bucket.usedPercent))
+          const shown = showUsed ? Math.min(100, Math.max(0, Math.round(bucket.usedPercent))) : left
           return (
             <React.Fragment key={bucket.name}>
               {i > 0 && <span className="text-muted-foreground">·</span>}
               <span className="tabular-nums">
-                {bucket.name} {left}%
+                {bucket.name} {shown}%
               </span>
             </React.Fragment>
           )
         })}
         {visibleBuckets.length === 0 && p.session && (
-          <WindowLabel w={p.session} label={formatWindowLabel(p.session.windowMinutes)} />
+          <WindowLabel
+            w={p.session}
+            label={formatWindowLabel(p.session.windowMinutes)}
+            showUsed={showUsed}
+          />
         )}
         {isStale && <AlertTriangle size={11} className="text-muted-foreground/80" />}
       </span>
@@ -1146,11 +1175,19 @@ function ProviderSegment({
   return (
     <span className="inline-flex items-center gap-1.5">
       <ProviderIcon provider={provider} />
-      {p.session && !compact && <MiniBar leftPct={Math.max(0, 100 - p.session.usedPercent)} />}
+      {p.session && !compact && (
+        <MiniBar
+          fillPct={
+            showUsed
+              ? Math.min(100, Math.max(0, p.session.usedPercent))
+              : Math.max(0, 100 - p.session.usedPercent)
+          }
+        />
+      )}
       {visibleWindows.map((window, index) => (
         <React.Fragment key={window.key}>
           {index > 0 && <span className="text-muted-foreground">·</span>}
-          <WindowLabel w={window.window} label={window.label} />
+          <WindowLabel w={window.window} label={window.label} showUsed={showUsed} />
         </React.Fragment>
       ))}
       {isStale && <AlertTriangle size={11} className="text-muted-foreground/80" />}
@@ -1658,6 +1695,7 @@ export function ProviderDetailsMenu({
 }): React.JSX.Element {
   const recordFeatureInteraction = useAppStore((s) => s.recordFeatureInteraction)
   const skipCloseAutoFocusRef = useRef(false)
+  const showUsed = useAppStore((s) => s.usageShowUsed === true)
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (nextOpen) {
@@ -1720,7 +1758,11 @@ export function ProviderDetailsMenu({
         {topContent}
         <div className="p-2">
           {/* Why: provider-specific action sections may render richer reset-credit UI. */}
-          <ProviderPanel p={provider} showResetCredits={!hidePanelResetCredits} />
+          <ProviderPanel
+            p={provider}
+            showResetCredits={!hidePanelResetCredits}
+            showUsed={showUsed}
+          />
         </div>
         {children ? (
           <>
@@ -1763,6 +1805,8 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
   // purely by the experimentalPet settings flag.
   const petEnabled = useAppStore((s) => s.settings?.experimentalPet === true)
   const toggleStatusBarItem = useAppStore((s) => s.toggleStatusBarItem)
+  const usageShowUsed = useAppStore((s) => s.usageShowUsed)
+  const setUsageShowUsed = useAppStore((s) => s.setUsageShowUsed)
   const usageEmptyStateDismissed = useAppStore((s) => s.usageEmptyStateDismissed)
   const containerRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
@@ -2156,6 +2200,16 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
           >
             <Plug className="size-3.5" />
             {translate('auto.components.status.bar.StatusBar.9659e38343', 'Ports')}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={usageShowUsed}
+            onCheckedChange={() => setUsageShowUsed(!usageShowUsed)}
+          >
+            {translate(
+              'auto.components.status.bar.StatusBar.showUsedToggle',
+              'Show % used instead of % left'
+            )}
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
       </DropdownMenu>

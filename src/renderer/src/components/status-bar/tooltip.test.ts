@@ -445,6 +445,28 @@ describe('ProviderPanel reset rendering', () => {
 
     expect(markup).toContain('0% left')
   })
+
+  it('renders Claude session as `% used` with a matching bar width when showUsed is set', () => {
+    const p = provider({
+      status: 'ok',
+      session: {
+        usedPercent: 35,
+        windowMinutes: 300,
+        resetsAt: null,
+        resetDescription: null
+      },
+      weekly: null,
+      fableWeekly: null
+    })
+
+    const markup = renderToStaticMarkup(ProviderPanel({ p, showUsed: true }))
+
+    // Why: showUsed flips the number to used% and the label to "% used"; the
+    // bar fill must track the same value so the two views stay consistent.
+    expect(markup).toContain('35% used')
+    expect(markup).not.toContain('% left')
+    expect(markup).toContain('width:35%')
+  })
 })
 
 describe('ProviderIcon', () => {
