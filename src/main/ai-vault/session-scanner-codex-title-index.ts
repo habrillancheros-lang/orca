@@ -8,6 +8,9 @@ import { extractString, normalizeTitleText, parseJsonObject } from './session-sc
 // carry no title of their own, so parsers look the thread name up here.
 
 const CODEX_SESSION_INDEX_FILE = 'session_index.jsonl'
+// Why: custom and WSL Codex homes can vary over a long-lived main process;
+// each cached home can retain a full session_index title map.
+const CODEX_SESSION_INDEX_TITLE_CACHE_MAX = 64
 
 type CodexSessionIndexTitleCacheEntry = {
   signature: string
@@ -15,6 +18,18 @@ type CodexSessionIndexTitleCacheEntry = {
 }
 
 const codexSessionIndexTitleCache = new Map<string, Promise<CodexSessionIndexTitleCacheEntry>>()
+
+export function resetCodexSessionIndexTitleCacheForTests(): void {
+  codexSessionIndexTitleCache.clear()
+}
+
+export function _getCodexSessionIndexTitleCacheSizeForTest(): number {
+  return codexSessionIndexTitleCache.size
+}
+
+export function _hasCodexSessionIndexTitleCacheEntryForTest(codexHome: string): boolean {
+  return codexSessionIndexTitleCache.has(codexHome)
+}
 
 export async function readCodexSessionIndexTitle(
   sessionFilePath: string,
@@ -54,6 +69,8 @@ async function readCodexSessionIndexTitles(codexHome: string): Promise<Map<strin
   if (cached) {
     const entry = await cached
     if (entry.signature === signature) {
+      codexSessionIndexTitleCache.delete(codexHome)
+      codexSessionIndexTitleCache.set(codexHome, cached)
       return entry.titles
     }
   }
@@ -62,8 +79,22 @@ async function readCodexSessionIndexTitles(codexHome: string): Promise<Map<strin
     signature,
     titles
   }))
-  codexSessionIndexTitleCache.set(codexHome, pending)
+  storeCodexSessionIndexTitleCacheEntry(codexHome, pending)
   return (await pending).titles
+}
+
+function storeCodexSessionIndexTitleCacheEntry(
+  codexHome: string,
+  pending: Promise<CodexSessionIndexTitleCacheEntry>
+): void {
+  codexSessionIndexTitleCache.delete(codexHome)
+  codexSessionIndexTitleCache.set(codexHome, pending)
+  if (codexSessionIndexTitleCache.size > CODEX_SESSION_INDEX_TITLE_CACHE_MAX) {
+    const oldest = codexSessionIndexTitleCache.keys().next()
+    if (!oldest.done) {
+      codexSessionIndexTitleCache.delete(oldest.value)
+    }
+  }
 }
 
 async function readCodexSessionIndexTitlesFromDisk(
