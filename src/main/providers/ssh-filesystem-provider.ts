@@ -19,7 +19,6 @@ import type { WorkspaceSpaceDirectoryScanResult } from '../../shared/workspace-s
 import type { SFTPWrapper } from 'ssh2'
 
 type SftpFactory = () => Promise<SFTPWrapper>
-const WORKSPACE_SPACE_SCAN_TIMEOUT_MS = 130_000
 
 export class SshFilesystemProvider implements IFilesystemProvider {
   private connectionId: string
@@ -234,7 +233,9 @@ export class SshFilesystemProvider implements IFilesystemProvider {
     return (await this.mux.request(
       'fs.workspaceSpaceScan',
       { rootPath },
-      { signal: options?.signal, timeoutMs: WORKSPACE_SPACE_SCAN_TIMEOUT_MS }
+      // Why: accurate remote du scans can legitimately outlive the default
+      // request deadline; explicit cancellation still sends rpc.cancel.
+      { signal: options?.signal, timeoutMs: null }
     )) as WorkspaceSpaceDirectoryScanResult
   }
 
