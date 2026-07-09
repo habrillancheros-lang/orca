@@ -12,6 +12,7 @@ vi.mock('../git/runner', () => ({
 }))
 
 import {
+  _getKnownHostsCacheSize,
   _getProjectRefCacheSize,
   _resetKnownHostsCache,
   _resetProjectRefCache,
@@ -481,6 +482,29 @@ describe('getGlabKnownHosts', () => {
       'gitlab.example.com:8080'
     ])
     expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('bounds known-host caches by connection and refreshes recency', async () => {
+    glabExecFileAsyncMock.mockResolvedValue({
+      stdout: '✓ Logged in to gitlab.com as user\n',
+      stderr: ''
+    })
+
+    for (let i = 0; i < 128; i += 1) {
+      await getGlabKnownHosts(`conn-${i}`)
+    }
+
+    await getGlabKnownHosts('conn-0')
+    await getGlabKnownHosts('conn-128')
+
+    expect(_getKnownHostsCacheSize()).toBe(128)
+    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(129)
+
+    await getGlabKnownHosts('conn-0')
+    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(129)
+
+    await getGlabKnownHosts('conn-1')
+    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(130)
   })
 
   it('does not permanently cache the failure fallback — a later probe can re-discover hosts', async () => {

@@ -19,6 +19,7 @@ export type LocalGitExecOptions = {
 
 const PROJECT_REF_CACHE_MAX_ENTRIES = 512
 const projectRefCache = new Map<string, ProjectRef | null>()
+const KNOWN_HOSTS_CACHE_MAX_CONNECTIONS = 128
 
 // Why: known hosts are cached PER connection. A repo on an SSH connection
 // authenticates against a different glab context than the local one, so a
@@ -48,6 +49,11 @@ export function _resetKnownHostsCache(): void {
   knownHostsCacheByConnection.clear()
 }
 
+/** @internal - exposed for tests only */
+export function _getKnownHostsCacheSize(): number {
+  return knownHostsCacheByConnection.size
+}
+
 function rememberProjectRefCacheEntry(cacheKey: string, value: ProjectRef | null): void {
   projectRefCache.set(cacheKey, value)
   while (projectRefCache.size > PROJECT_REF_CACHE_MAX_ENTRIES) {
@@ -56,6 +62,20 @@ function rememberProjectRefCacheEntry(cacheKey: string, value: ProjectRef | null
       return
     }
     projectRefCache.delete(oldestKey)
+  }
+}
+
+function rememberKnownHostsCacheEntry(cacheKey: string, hosts: readonly string[]): void {
+  // Why: SSH connections can be added/removed during one main-process session;
+  // cap per-connection auth host lists so stale connection ids do not accumulate.
+  knownHostsCacheByConnection.delete(cacheKey)
+  knownHostsCacheByConnection.set(cacheKey, hosts)
+  while (knownHostsCacheByConnection.size > KNOWN_HOSTS_CACHE_MAX_CONNECTIONS) {
+    const oldestKey = knownHostsCacheByConnection.keys().next().value
+    if (oldestKey === undefined) {
+      return
+    }
+    knownHostsCacheByConnection.delete(oldestKey)
   }
 }
 
@@ -237,7 +257,7 @@ function rememberGlabKnownHost(host: string, connectionId?: string | null): void
   if (!cached || cached.map(normalizeGitLabHost).includes(normalizedHost)) {
     return
   }
-  knownHostsCacheByConnection.set(key, [...cached, normalizedHost])
+  rememberKnownHostsCacheEntry(key, [...cached, normalizedHost])
 }
 
 async function isGlabConfiguredForRemoteHost(
@@ -267,6 +287,7 @@ export async function getGlabKnownHosts(connectionId?: string | null): Promise<r
   const key = connectionCacheKey(connectionId)
   const cached = knownHostsCacheByConnection.get(key)
   if (cached) {
+    rememberKnownHostsCacheEntry(key, cached)
     return cached
   }
   try {
@@ -278,7 +299,7 @@ export async function getGlabKnownHosts(connectionId?: string | null): Promise<r
     const { stdout, stderr } = await glabExecFileAsync(['auth', 'status'])
     const hosts = parseGlabAuthStatusHosts(`${stdout}\n${stderr}`)
     const merged = Array.from(new Set([...DEFAULT_GITLAB_HOSTS, ...hosts]))
-    knownHostsCacheByConnection.set(key, merged)
+    rememberKnownHostsCacheEntry(key, merged)
     return merged
   } catch {
     // Auth check failed (glab not installed, no auth, tunnel not ready,
