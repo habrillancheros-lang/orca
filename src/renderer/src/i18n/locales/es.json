@@ -2973,7 +2973,8 @@
             "f077f586db": "No volver a preguntar",
             "c0e972d726": "Cancelar",
             "06741a2f3d": "Abrir detalles de uso de MiniMax",
-            "3bbf140864": "Uso de MiniMax"
+            "3bbf140864": "Uso de MiniMax",
+            "remoteServer": "Remote server"
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "Conectar una cuenta",
@@ -4733,7 +4734,10 @@
           "435df0ee51": "En Encabezados de solicitud, copia el valor del encabezado Cookie.",
           "7492fb3bba": "Pégalo aquí y haz clic en Guardar.",
           "9fec52de4b": "Cómo copiar la cookie",
-          "4e32e030b2": "Se almacena localmente. Orca solo la envía a platform.minimax.io para actualizar el uso."
+          "4e32e030b2": "Se almacena localmente. Orca solo la envía a platform.minimax.io para actualizar el uso.",
+          "remoteServer": "Remote server",
+          "remoteAccountsManagedThere": "Showing accounts managed by {{value0}}. Add or re-authenticate accounts on that server.",
+          "remoteCodexAuthLocation": "Each account keeps its own sign-in context on {{value0}}."
         },
         "AdvancedPane": {
           "40b29e0bf3": "Reiniciar",

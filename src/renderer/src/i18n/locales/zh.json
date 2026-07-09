@@ -2973,7 +2973,8 @@
             "f077f586db": "不再询问",
             "c0e972d726": "取消",
             "06741a2f3d": "打开 MiniMax 使用量详情",
-            "3bbf140864": "MiniMax 使用量"
+            "3bbf140864": "MiniMax 使用量",
+            "remoteServer": "Remote server"
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "连接账户",
@@ -4718,7 +4719,10 @@
           "435df0ee51": "在请求头中，复制 Cookie 的值。",
           "7492fb3bba": "在此粘贴并点击保存。",
           "9fec52de4b": "如何复制 Cookie",
-          "4e32e030b2": "存储在本地。Orca 仅将其发送到 platform.minimax.io 以刷新使用量。"
+          "4e32e030b2": "存储在本地。Orca 仅将其发送到 platform.minimax.io 以刷新使用量。",
+          "remoteServer": "Remote server",
+          "remoteAccountsManagedThere": "Showing accounts managed by {{value0}}. Add or re-authenticate accounts on that server.",
+          "remoteCodexAuthLocation": "Each account keeps its own sign-in context on {{value0}}."
         },
         "AdvancedPane": {
           "40b29e0bf3": "重新启动",

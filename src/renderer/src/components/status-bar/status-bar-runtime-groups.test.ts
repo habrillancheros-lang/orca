@@ -7,7 +7,8 @@ import type {
 import {
   buildClaudeStatusSwitchGroups,
   buildCodexStatusSwitchGroups,
-  getStatusBarPreferredWslDistro
+  getStatusBarPreferredWslDistro,
+  resolveCodexStatusAccountState
 } from './StatusBar'
 
 const hostLabel = navigator.userAgent.includes('Windows') ? 'Windows' : 'This device'
@@ -132,5 +133,55 @@ describe('status bar runtime switch groups', () => {
         ['Ubuntu']
       )
     ).toBe('Fedora')
+  })
+
+  it('labels host account groups with the active remote server name', () => {
+    const state: CodexRateLimitAccountsState = {
+      accounts: [],
+      activeAccountId: null,
+      activeAccountIdsByRuntime: { host: null, wsl: {} }
+    }
+
+    expect(
+      buildCodexStatusSwitchGroups(
+        state,
+        { runtime: 'host', wslDistro: null },
+        { hostLabel: 'LXC1 Siteup' }
+      )[0]?.label
+    ).toBe('LXC1 Siteup')
+  })
+
+  it('prefers the remote Codex snapshot over accounts persisted in local settings', () => {
+    const remoteState: CodexRateLimitAccountsState = {
+      accounts: [
+        {
+          id: 'remote-account',
+          email: 'remote@example.com',
+          managedHomeRuntime: 'host',
+          createdAt: 1,
+          updatedAt: 1,
+          lastAuthenticatedAt: 1
+        }
+      ],
+      activeAccountId: 'remote-account',
+      activeAccountIdsByRuntime: { host: 'remote-account', wsl: {} }
+    }
+    const settings = {
+      activeRuntimeEnvironmentId: 'env-1',
+      activeCodexManagedAccountId: 'local-account',
+      activeCodexManagedAccountIdsByRuntime: { host: 'local-account', wsl: {} },
+      codexManagedAccounts: [
+        {
+          id: 'local-account',
+          email: 'local@example.com',
+          managedHomePath: '/tmp/local-account',
+          createdAt: 1,
+          updatedAt: 1,
+          lastAuthenticatedAt: 1
+        }
+      ]
+    } as GlobalSettings
+
+    expect(resolveCodexStatusAccountState(settings, remoteState)).toBe(remoteState)
   })
 })
