@@ -4,7 +4,8 @@ import type {
   GlobalSettings
 } from '../../../shared/types'
 import type { RateLimitState } from '../../../shared/rate-limit-types'
-import { callRuntimeRpc, getActiveRuntimeTarget } from './runtime-rpc-client'
+import type { RuntimeRpcResponse } from '../../../shared/runtime-rpc-envelope'
+import { callRuntimeRpc, getActiveRuntimeTarget, RuntimeRpcCallError } from './runtime-rpc-client'
 
 export type ProviderAccountsSnapshot = {
   claude: ClaudeRateLimitAccountsState
@@ -18,6 +19,68 @@ type ProviderAccountSelection = {
   wslDistro?: string | null
 }
 
+type ProviderAccountsSubscriptionMessage = {
+  type: 'ready' | 'snapshot' | 'end'
+  snapshot?: ProviderAccountsSnapshot
+}
+
+const REMOTE_ACCOUNTS_SUBSCRIBE_TIMEOUT_MS = 15_000
+
+async function getRemoteProviderAccountsSnapshot(
+  environmentId: string
+): Promise<ProviderAccountsSnapshot> {
+  return await new Promise((resolve, reject) => {
+    let settled = false
+    let unsubscribe: (() => void) | null = null
+    const timeout = window.setTimeout(() => {
+      finish(() => reject(new Error('Timed out waiting for remote provider accounts.')))
+    }, REMOTE_ACCOUNTS_SUBSCRIBE_TIMEOUT_MS)
+
+    const finish = (settle: () => void): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      window.clearTimeout(timeout)
+      unsubscribe?.()
+      settle()
+    }
+
+    void window.api.runtimeEnvironments
+      .subscribe(
+        {
+          selector: environmentId,
+          method: 'accounts.subscribe',
+          timeoutMs: REMOTE_ACCOUNTS_SUBSCRIBE_TIMEOUT_MS
+        },
+        {
+          onResponse: (response) => {
+            const typedResponse =
+              response as RuntimeRpcResponse<ProviderAccountsSubscriptionMessage>
+            if (typedResponse.ok === false) {
+              finish(() => reject(new RuntimeRpcCallError(typedResponse)))
+              return
+            }
+            const message = typedResponse.result
+            if ((message.type === 'ready' || message.type === 'snapshot') && message.snapshot) {
+              finish(() => resolve(message.snapshot as ProviderAccountsSnapshot))
+            }
+          },
+          onError: (error) => finish(() => reject(new Error(error.message))),
+          onClose: () =>
+            finish(() => reject(new Error('Remote provider account subscription closed.')))
+        }
+      )
+      .then((handle) => {
+        unsubscribe = handle.unsubscribe
+        if (settled) {
+          unsubscribe()
+        }
+      })
+      .catch((error: unknown) => finish(() => reject(error)))
+  })
+}
+
 export function hasRemoteProviderAccountOwner(
   settings: Pick<GlobalSettings, 'activeRuntimeEnvironmentId'> | null | undefined
 ): boolean {
@@ -29,7 +92,7 @@ export async function listProviderAccounts(
 ): Promise<ProviderAccountsSnapshot> {
   const target = getActiveRuntimeTarget(settings)
   if (target.kind === 'environment') {
-    return callRuntimeRpc<ProviderAccountsSnapshot>(target, 'accounts.list')
+    return getRemoteProviderAccountsSnapshot(target.environmentId)
   }
 
   const [claude, codex] = await Promise.all([

@@ -34,12 +34,12 @@ export const ACCOUNT_METHODS: readonly RpcAnyMethod[] = [
     name: 'accounts.list',
     params: null,
     handler: async (_params, { runtime }) => {
-      // Why: ensure the snapshot reflects the latest provider state before
-      // returning. Desktop polling pauses when the window is unfocused and
-      // inactive-account caches only fill on AccountsPane open, so without
-      // this the mobile UI would render stale nulls / zeroes.
-      await runtime.refreshAccountsForMobile()
-      return runtime.getAccountsSnapshot()
+      // Why: provider refreshes perform network requests and can hang behind
+      // broken auth or an unreachable API. Return durable account metadata
+      // immediately, then broadcast refreshed usage through accounts.subscribe.
+      const snapshot = runtime.getAccountsSnapshot()
+      void runtime.refreshAccountsForMobile()
+      return snapshot
     }
   }),
   defineMethod({

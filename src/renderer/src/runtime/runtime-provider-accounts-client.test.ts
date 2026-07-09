@@ -17,6 +17,8 @@ const codexList = vi.fn()
 const codexSelect = vi.fn()
 const codexRemove = vi.fn()
 const runtimeEnvironmentCall = vi.fn()
+const runtimeEnvironmentSubscribe = vi.fn()
+const runtimeEnvironmentUnsubscribe = vi.fn()
 
 const claudeState = {
   accounts: [],
@@ -37,11 +39,33 @@ beforeEach(() => {
   codexSelect.mockReset().mockResolvedValue(codexState)
   codexRemove.mockReset().mockResolvedValue(codexState)
   runtimeEnvironmentCall.mockReset()
+  runtimeEnvironmentUnsubscribe.mockReset()
+  runtimeEnvironmentSubscribe.mockReset().mockImplementation((_args, callbacks) => {
+    callbacks.onResponse({
+      id: 'accounts-subscribe',
+      ok: true,
+      result: {
+        type: 'ready',
+        subscriptionId: 'accounts-1',
+        snapshot: { claude: claudeState, codex: codexState, rateLimits: { codex: null } }
+      },
+      _meta: { runtimeId: 'remote-runtime' }
+    })
+    return Promise.resolve({
+      unsubscribe: runtimeEnvironmentUnsubscribe,
+      sendBinary: vi.fn()
+    })
+  })
   vi.stubGlobal('window', {
+    setTimeout,
+    clearTimeout,
     api: {
       claudeAccounts: { list: claudeList, select: claudeSelect },
       codexAccounts: { list: codexList, select: codexSelect, remove: codexRemove },
-      runtimeEnvironments: { call: runtimeEnvironmentCall }
+      runtimeEnvironments: {
+        call: runtimeEnvironmentCall,
+        subscribe: runtimeEnvironmentSubscribe
+      }
     }
   })
 })
@@ -89,8 +113,20 @@ describe('runtime provider accounts client', () => {
     await selectCodexProviderAccount(settings, { accountId: 'codex-1', runtime: 'host' })
     await removeCodexProviderAccount(settings, 'codex-2')
 
+    expect(runtimeEnvironmentSubscribe).toHaveBeenCalledWith(
+      {
+        selector: 'env-1',
+        method: 'accounts.subscribe',
+        timeoutMs: 15_000
+      },
+      expect.objectContaining({
+        onResponse: expect.any(Function),
+        onError: expect.any(Function),
+        onClose: expect.any(Function)
+      })
+    )
+    expect(runtimeEnvironmentUnsubscribe).toHaveBeenCalledOnce()
     expect(runtimeEnvironmentCall.mock.calls.map((call) => call[0])).toEqual([
-      { selector: 'env-1', method: 'accounts.list', params: undefined, timeoutMs: undefined },
       {
         selector: 'env-1',
         method: 'accounts.selectClaude',
@@ -114,6 +150,22 @@ describe('runtime provider accounts client', () => {
     expect(codexList).not.toHaveBeenCalled()
     expect(codexSelect).not.toHaveBeenCalled()
     expect(codexRemove).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a remote account subscription error', async () => {
+    markRuntimeEnvironmentCompatible('env-1')
+    runtimeEnvironmentSubscribe.mockImplementationOnce((_args, callbacks) => {
+      callbacks.onError({ code: 'remote_runtime_unavailable', message: 'Remote unavailable' })
+      return Promise.resolve({
+        unsubscribe: runtimeEnvironmentUnsubscribe,
+        sendBinary: vi.fn()
+      })
+    })
+
+    await expect(listProviderAccounts({ activeRuntimeEnvironmentId: 'env-1' })).rejects.toThrow(
+      'Remote unavailable'
+    )
+    expect(runtimeEnvironmentUnsubscribe).toHaveBeenCalledOnce()
   })
 
   it('detects whether account state is owned by a remote runtime', () => {
