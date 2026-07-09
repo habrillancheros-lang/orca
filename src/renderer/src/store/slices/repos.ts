@@ -84,6 +84,7 @@ import { formatFolderWorkspaceCreateError } from '../../lib/folder-workspace-pat
 
 const ERROR_TOAST_DURATION = 60_000
 const SAFE_AUTO_FORK_SYNC_COOLDOWN_MS = 10 * 60 * 1000
+const SAFE_AUTO_FORK_SYNC_ATTEMPT_MAX_ENTRIES = 2048
 const safeAutoForkSyncAttempts = new Map<string, { attemptedAt: number; promise?: Promise<void> }>()
 
 export type RepoUpdate = Partial<
@@ -264,7 +265,58 @@ function getSafeAutoForkSyncKey(repo: Repo): string {
   return `${getRepoExecutionHostId(repo)}:${repo.id}:${repo.path}`
 }
 
+function pruneSafeAutoForkSyncAttempts(now = Date.now()): void {
+  for (const [key, attempt] of safeAutoForkSyncAttempts) {
+    if (!attempt.promise && now - attempt.attemptedAt >= SAFE_AUTO_FORK_SYNC_COOLDOWN_MS) {
+      safeAutoForkSyncAttempts.delete(key)
+    }
+  }
+  for (const [key, attempt] of safeAutoForkSyncAttempts) {
+    if (safeAutoForkSyncAttempts.size <= SAFE_AUTO_FORK_SYNC_ATTEMPT_MAX_ENTRIES) {
+      break
+    }
+    if (!attempt.promise) {
+      safeAutoForkSyncAttempts.delete(key)
+    }
+  }
+}
+
+function rememberSafeAutoForkSyncAttempt(
+  key: string,
+  attempt: { attemptedAt: number; promise?: Promise<void> }
+): void {
+  // Why: repo ids/paths can churn during long renderer sessions; cooldown
+  // bookkeeping should retain only recent safe-auto attempts.
+  safeAutoForkSyncAttempts.delete(key)
+  safeAutoForkSyncAttempts.set(key, attempt)
+  pruneSafeAutoForkSyncAttempts(attempt.attemptedAt)
+}
+
+export function _getSafeAutoForkSyncAttemptCountForTests(): number {
+  return safeAutoForkSyncAttempts.size
+}
+
+export function _hasSafeAutoForkSyncAttemptForTests(key: string): boolean {
+  return safeAutoForkSyncAttempts.has(key)
+}
+
+export function _recordSafeAutoForkSyncAttemptForTests(
+  key: string,
+  attempt: { attemptedAt: number; promise?: Promise<void> }
+): void {
+  rememberSafeAutoForkSyncAttempt(key, attempt)
+}
+
+export function _pruneSafeAutoForkSyncAttemptsForTests(now: number): void {
+  pruneSafeAutoForkSyncAttempts(now)
+}
+
+export function _resetSafeAutoForkSyncAttemptsForTests(): void {
+  safeAutoForkSyncAttempts.clear()
+}
+
 function scheduleSafeAutoForkSync(get: () => AppState, repos: readonly Repo[]): void {
+  pruneSafeAutoForkSyncAttempts()
   for (const repo of repos) {
     if (repo.kind === 'folder' || repo.forkSyncMode !== 'safe-auto' || !repo.upstream) {
       continue
@@ -297,10 +349,10 @@ function scheduleSafeAutoForkSync(get: () => AppState, repos: readonly Repo[]): 
       .finally(() => {
         const current = safeAutoForkSyncAttempts.get(key)
         if (current?.promise === promise) {
-          safeAutoForkSyncAttempts.set(key, { attemptedAt: now })
+          rememberSafeAutoForkSyncAttempt(key, { attemptedAt: now })
         }
       })
-    safeAutoForkSyncAttempts.set(key, { attemptedAt: now, promise })
+    rememberSafeAutoForkSyncAttempt(key, { attemptedAt: now, promise })
   }
 }
 
