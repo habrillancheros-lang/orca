@@ -2566,6 +2566,10 @@ export type GlobalSettings = {
    *  The setting stays Windows-only so macOS/Linux keep their existing context
    *  menu behavior and users can still reach the menu with Ctrl+right-click. */
   terminalRightClickToPaste: boolean
+  /** Why: macOS/Linux users may prefer a shell different from the process
+   *  login shell Orca inherited. Null/undefined preserves the system default.
+   *  Windows keeps its own shell-family setting below. */
+  terminalDefaultShellPath?: string | null
   /** Why: COMSPEC always points to cmd.exe on stock Windows, so without an
    *  explicit setting the terminal would always open CMD instead of the
    *  user's preferred shell. Defaults to 'powershell.exe' which is the

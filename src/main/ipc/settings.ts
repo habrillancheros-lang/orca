@@ -18,6 +18,10 @@ import { normalizeUiLanguage } from '../../shared/ui-language'
 import { applyAppIcon } from '../app-icon'
 import { normalizeTerminalCustomThemes } from '../../shared/terminal-custom-themes'
 import { normalizeDesktopTerminalScrollbackRows } from '../../shared/terminal-scrollback-policy'
+import {
+  requireValidTerminalDefaultShellPath,
+  validateTerminalDefaultShellPath
+} from '../terminal-default-shell-validation'
 import { prepareLocalWorktreeRootsForRepos } from '../worktree-root-preparation'
 import { scheduleCurrentWorktreeBaseDirectoryWatcherSync } from './worktree-base-directory-watcher'
 
@@ -66,6 +70,10 @@ export function registerSettingsHandlers(
     return store.getSettings()
   })
 
+  ipcMain.handle('settings:validateTerminalDefaultShellPath', (_event, value: unknown) => {
+    return validateTerminalDefaultShellPath(value)
+  })
+
   ipcMain.handle('settings:set', async (event, args: Partial<GlobalSettings>) => {
     const sanitizedArgs = sanitizeRendererSettingsUpdate(args)
     // Why: Floating Workspace grants are trusted only when written by the
@@ -93,6 +101,11 @@ export function registerSettingsHandlers(
     if ('terminalScrollbackRows' in args) {
       sanitizedArgs.terminalScrollbackRows = normalizeDesktopTerminalScrollbackRows(
         args.terminalScrollbackRows
+      )
+    }
+    if ('terminalDefaultShellPath' in args) {
+      sanitizedArgs.terminalDefaultShellPath = requireValidTerminalDefaultShellPath(
+        args.terminalDefaultShellPath
       )
     }
     if ('uiLanguage' in args) {
