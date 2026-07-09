@@ -284,6 +284,12 @@ export type ComposerCardProps = {
    *  rather than used as the base for a new branch. */
   reuseSelectedBranch: boolean
   onReuseSelectedBranchChange: (next: boolean) => void
+  /** True when the selected LOCAL repo declares `services:` recipes in
+   *  orca.yaml — gates the isolated-services opt-in (v1 is local repos only). */
+  repoHasServiceRecipes: boolean
+  /** Whether the new worktree should provision its own isolated services. */
+  provisionServices: boolean
+  onProvisionServicesChange: (next: boolean) => void
   /** Whether the "create multiple" toggle is shown — worktree (git) targets
    *  only; folder-workspace targets create-and-close as before. */
   showCreateMultiple: boolean
@@ -909,6 +915,10 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
     selectedRecipeRepoId,
     selectedRepoIsGit
   ])
+  // Why: a stale opt-in from a previous repo must not leak into the next create.
+  useEffect(() => {
+    setProvisionServices(false)
+  }, [repoId])
   const selectedRepoConnectionId = selectedRepo?.connectionId ?? null
   const selectedRepoSshState = selectedRepoConnectionId
     ? (sshConnectionStates.get(selectedRepoConnectionId) ?? null)
@@ -1085,6 +1095,7 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
   // is the explicit checkbox value driving whether reuse actually happens.
   const [reuseEligibleBranch, setReuseEligibleBranch] = useState<string | null>(null)
   const [reuseSelectedBranch, setReuseSelectedBranch] = useState(false)
+  const [provisionServices, setProvisionServices] = useState(false)
   const [pushTarget, setPushTarget] = useState<GitPushTarget | undefined>(undefined)
   // Why: when a repo switch wipes a prior Start-from selection, surface the
   // reset inline (e.g. "was PR #8778") so the change is recoverable visually
@@ -1148,6 +1159,16 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
 
   const [yamlHooks, setYamlHooks] = useState<OrcaHooks | null>(null)
   const [checkedHooksRepoId, setCheckedHooksRepoId] = useState<string | null>(null)
+  // Why: the isolated-services opt-in is offered only for local git repos whose
+  // orca.yaml declares `services:` — derived from the already-fetched hook check
+  // instead of a second hooks.check IPC round trip per repo switch.
+  const repoHasServiceRecipes = Boolean(
+    selectedRepoIsGit &&
+    !selectedRepo?.connectionId &&
+    repoId &&
+    checkedHooksRepoId === repoId &&
+    (yamlHooks?.services?.length ?? 0) > 0
+  )
   const [issueCommandTemplate, setIssueCommandTemplate] = useState('')
   const [hasLoadedIssueCommand, setHasLoadedIssueCommand] = useState(false)
   const [setupDecision, setSetupDecision] = useState<'run' | 'skip' | null>(null)
@@ -3662,7 +3683,8 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
         undefined,
         undefined,
         undefined,
-        submitCompareBaseRef
+        submitCompareBaseRef,
+        provisionServices && repoHasServiceRecipes ? { provisionServices: true } : undefined
       )
       const worktree = result.worktree
 
@@ -3790,6 +3812,8 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
     shouldWaitForSetupCheck,
     workspaceSeedName,
     isProjectGroupTarget,
+    provisionServices,
+    repoHasServiceRecipes,
     submitFolderTarget
   ])
 
@@ -4161,6 +4185,7 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
           startupPlan,
           quickPrompt,
           quickTelemetry,
+          ...(provisionServices && repoHasServiceRecipes ? { provisionServices: true } : {}),
           ...(createMultiple ? { suppressTerminalFocusOnCompletion: true } : {})
         }
 
@@ -4241,6 +4266,8 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
       isProjectGroupTarget,
       submitFolderTarget,
       createMultiple,
+      provisionServices,
+      repoHasServiceRecipes,
       resetForNextCreate
     ]
   )
@@ -4300,6 +4327,9 @@ export function useComposerState(options: UseComposerStateOptions): UseComposerS
       smartNameSelection?.kind === 'branch',
     reuseSelectedBranch,
     onReuseSelectedBranchChange: handleReuseSelectedBranchChange,
+    repoHasServiceRecipes,
+    provisionServices,
+    onProvisionServicesChange: setProvisionServices,
     // Why: the "create multiple" toggle only applies to worktree (git) targets;
     // folder-workspace targets keep the create-and-close behavior.
     showCreateMultiple: !isProjectGroupTarget,

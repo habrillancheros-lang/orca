@@ -1,6 +1,8 @@
 /* oxlint-disable max-lines */
 import type { BrowserWindow } from 'electron'
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
+import { destroyWorktreeServices } from '../worktree-services'
+import { getWorktreeServicesRecord } from '../../shared/worktree-services-store'
 import { readFile, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import type { Store } from '../persistence'
@@ -1605,6 +1607,8 @@ export function registerWorktreeHandlers(
           }
         }
 
+        let serviceDestroyErrors: string[] | undefined
+
         if (repo.connectionId) {
           // Why: SSH deletion mirrors the local flow: hooks run while the
           // directory is intact, then the clean check guards destructive removal.
@@ -1668,6 +1672,32 @@ export function registerWorktreeHandlers(
           // Why: orphan cleanup does not need live shells to be killed first,
           // and preflight did not prove the worktree is cleanly removable.
           shouldTearDownPtys = false
+        }
+
+        // Why: destroy isolated services only after the clean check proves the
+        // removal will proceed — destroying earlier would irreversibly drop the
+        // services record for a worktree that a dirty-tree abort leaves standing.
+        // Exotic orphan-directory paths that return earlier are reconciled by
+        // the startup orphan-cleanup sweep. Never blocks removal; errors travel
+        // back on the result so the renderer can warn the user.
+        if (!repo.connectionId) {
+          const servicesRecord = getWorktreeServicesRecord(app.getPath('userData'), args.worktreeId)
+          if (servicesRecord) {
+            const destroyResult = await destroyWorktreeServices({
+              userDataPath: app.getPath('userData'),
+              worktreeId: args.worktreeId,
+              worktreePath: canonicalWorktreePath,
+              repo,
+              services: loadHooks(repo.path)?.services ?? []
+            })
+            if (!destroyResult.success) {
+              serviceDestroyErrors = destroyResult.errors
+              console.error(
+                `[services] destroy failed for ${canonicalWorktreePath}:`,
+                destroyResult.errors.join('; ')
+              )
+            }
+          }
         }
 
         await closeLocalWatcherForRemoval(canonicalWorktreePath)
@@ -1770,7 +1800,7 @@ export function registerWorktreeHandlers(
             preservedBranchCleanupByWorktreeId.delete(args.worktreeId)
             invalidateAuthorizedRootsCache()
             notifyWorktreesChanged(mainWindow, repoId)
-            return {}
+            return serviceDestroyErrors ? { serviceDestroyErrors } : {}
           } else {
             throw new Error(
               formatWorktreeRemovalError(error, canonicalWorktreePath, args.force ?? false)
@@ -1795,7 +1825,7 @@ export function registerWorktreeHandlers(
         invalidateAuthorizedRootsCache()
 
         notifyWorktreesChanged(mainWindow, repoId)
-        return removalResult ?? {}
+        return { ...removalResult, ...(serviceDestroyErrors ? { serviceDestroyErrors } : {}) }
       })()
       worktreeRemovalsInFlight.set(args.worktreeId, { optionsKey, promise: removal })
       try {
