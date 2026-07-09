@@ -10,6 +10,7 @@ import { detectFramesFromImageData, type DetectedFrame } from './sprite-frame-de
 // cache means switching back and forth between images in the same session
 // doesn't re-fetch from main.
 export const blobUrlCache = new Map<string, string>()
+export const CUSTOM_PET_BLOB_CACHE_MAX = 16
 
 export type DetectedSpriteCacheEntry = {
   frames: DetectedFrame[]
@@ -26,6 +27,20 @@ const customPetBlobUrlLoads = new Map<string, Promise<string | null>>()
 const customPetBlobCacheEpoch = new Map<string, number>()
 const customPetBlobActiveLoadCounts = new Map<string, number>()
 
+export function peekCustomPetBlobUrl(id: string): string | null {
+  return blobUrlCache.get(id) ?? null
+}
+
+export function readCustomPetBlobUrl(id: string): string | null {
+  const cached = peekCustomPetBlobUrl(id)
+  if (!cached) {
+    return null
+  }
+  blobUrlCache.delete(id)
+  blobUrlCache.set(id, cached)
+  return cached
+}
+
 export async function loadCustomBlobUrl(
   id: string,
   fileName: string,
@@ -34,7 +49,7 @@ export async function loadCustomBlobUrl(
   spriteFps?: number,
   hasManifestSprite?: boolean
 ): Promise<string | null> {
-  const cached = blobUrlCache.get(id)
+  const cached = readCustomPetBlobUrl(id)
   if (cached) {
     return cached
   }
@@ -134,6 +149,19 @@ function cacheCustomPetBlobUrl(
   blobUrlCache.set(id, url)
   if (detected) {
     detectedSpriteCache.set(id, detected)
+  }
+  evictStaleCustomPetBlobUrls()
+}
+
+function evictStaleCustomPetBlobUrls(): void {
+  // Why: users can import many custom pets; inactive blob URLs and sprite
+  // bitmaps should not stay resident for the whole renderer session.
+  while (blobUrlCache.size > CUSTOM_PET_BLOB_CACHE_MAX) {
+    const oldest = blobUrlCache.keys().next().value
+    if (oldest === undefined) {
+      return
+    }
+    clearCustomPetBlobCacheEntry(oldest)
   }
 }
 

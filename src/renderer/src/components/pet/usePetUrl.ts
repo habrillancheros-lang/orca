@@ -3,9 +3,10 @@ import type { CustomPet } from '../../../../shared/types'
 import { useAppStore } from '../../store'
 import { BUNDLED_PET, findBundledPet, isBundledPetId } from './pet-models'
 import {
-  blobUrlCache,
   detectedSpriteCache,
   loadCustomBlobUrl,
+  peekCustomPetBlobUrl,
+  readCustomPetBlobUrl,
   type DetectedSpriteCacheEntry
 } from './pet-blob-cache'
 
@@ -36,7 +37,7 @@ export function usePetUrl(): ResolvedPet {
   const customMeta = bundled ? null : customPets.find((m) => m.id === petId)
 
   const [customUrl, setCustomUrl] = useState<string | null>(() =>
-    customMeta ? (blobUrlCache.get(customMeta.id) ?? null) : null
+    customMeta ? peekCustomPetBlobUrl(customMeta.id) : null
   )
   // Why: track the last id we started loading so a rapid switch between
   // custom pets doesn't let a slower earlier response clobber the newer
@@ -63,7 +64,7 @@ export function usePetUrl(): ResolvedPet {
       setCustomUrl(null)
       return
     }
-    const cached = blobUrlCache.get(customId)
+    const cached = readCustomPetBlobUrl(customId)
     if (cached) {
       setCustomUrl(cached)
       return
