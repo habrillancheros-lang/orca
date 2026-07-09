@@ -21,7 +21,8 @@ const CODEX_SYSTEM_RESOURCE_ENTRIES = [
   'plugin-state',
   'profile-v2',
   'themes',
-  'prompts'
+  'prompts',
+  'AGENTS.md'
 ] as const
 
 export function getSystemCodexHomePath(): string {
@@ -49,6 +50,15 @@ function getOrcaUserDataPath(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'orca')
 }
 
+/**
+ * Mirrors user-level Codex resources (skills, hooks, plugins, themes,
+ * prompts, and the global AGENTS.md) from `~/.codex` into the Orca-managed
+ * runtime home, so Codex sessions launched with the managed `CODEX_HOME`
+ * see the same personalization as the user's own Codex setup. Entries are
+ * symlinked when possible, fall back to ownership-marked copies where
+ * symlinks are unavailable, and owned entries are removed once the system
+ * resource disappears. Auth and config stay private to the managed home.
+ */
 export function syncSystemCodexResourcesIntoManagedHome(): void {
   const systemHomePath = getSystemCodexHomePath()
   const managedHomePath = getOrcaManagedCodexHomePath()
