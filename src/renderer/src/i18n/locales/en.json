@@ -28,7 +28,8 @@
         "minimaxToggleDescription": "Show MiniMax subscription usage for the active workspace.",
         "sshToggleDescription": "Show configured SSH and remote Orca hosts when any are available.",
         "resourceUsageToggleDescription": "Show the Resource Manager. Click it for CPU, memory, sessions, daemon controls, and workspace disk scans.",
-        "portsToggleDescription": "Show live workspace ports. Click it for workspace-scoped ports and external listeners."
+        "portsToggleDescription": "Show live workspace ports. Click it for workspace-scoped ports and external listeners.",
+        "antigravityToggleDescription": "Show Antigravity subscription usage for the active workspace."
       }
     }
   },
@@ -2973,7 +2974,14 @@
             "f077f586db": "Don't ask again",
             "c0e972d726": "Cancel",
             "06741a2f3d": "Open MiniMax usage details",
-            "3bbf140864": "MiniMax Usage"
+            "3bbf140864": "MiniMax Usage",
+            "97d40905ff": "Open Antigravity usage details",
+            "fc54bb062c": "Antigravity Usage",
+            "a051e38c9a": "Accounts",
+            "1298e2427b": "Sign in to another Google account in agy to add it here.",
+            "137d65696b": "Done",
+            "87a19bd15f": "Manage accounts",
+            "73759b7e83": "Removing an account only removes it from Orca; sign out in agy to fully disconnect it."
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "Connect an account",
@@ -7120,7 +7128,9 @@
               "cardLayout": "card layout",
               "workspaceOptions": "workspace options",
               "detailed": "detailed"
-            }
+            },
+            "aa6f637237": "Antigravity Usage",
+            "69e81045ec": "Show Antigravity subscription usage in the status bar."
           }
         },
         "auto": {

@@ -11,7 +11,8 @@ import {
   Loader2,
   PanelsTopLeft,
   RefreshCw,
-  Server
+  Server,
+  Trash2
 } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { lazyWithRetry } from '@/lib/lazy-with-retry'
@@ -45,7 +46,9 @@ import type {
 import type {
   ProviderRateLimits,
   RateLimitRuntimeTarget,
-  RateLimitWindow
+  RateLimitWindow,
+  InactiveAccountUsage,
+  AntigravityAccountSummary
 } from '../../../../shared/rate-limit-types'
 import {
   ProviderIcon,
@@ -1043,6 +1046,11 @@ function WindowLabel({ w, label }: { w: RateLimitWindow; label: string }): React
 // the rest (Flash Lite, experimental) are secondary and would clutter the bar.
 const STATUS_BAR_BUCKET_NAMES = new Set(['Flash', 'Pro', '1.5 Pro'])
 
+/**
+ * Render a provider's compact status-bar segment: idle/fetching/unavailable/error
+ * placeholders, a bucket-name list for bucket providers (except Antigravity), or
+ * a MiniBar + windowed percentage for session/window providers.
+ */
 function ProviderSegment({
   p,
   compact
@@ -1096,7 +1104,10 @@ function ProviderSegment({
   // Has data (ok, fetching with stale data, or error with stale data)
   const isStale = p.status === 'error'
 
-  if (p.buckets && p.buckets.length > 0) {
+  // Why: Antigravity keeps per-model buckets for the popover detail, but its
+  // status-bar segment mirrors the session-window providers (Claude/Codex) — a
+  // MiniBar plus "{left}% {window}" — rather than the Gemini-style bucket names.
+  if (p.buckets && p.buckets.length > 0 && provider !== 'antigravity') {
     const visibleBuckets = p.buckets.filter((b) => STATUS_BAR_BUCKET_NAMES.has(b.name))
     return (
       <span className="inline-flex items-center gap-1.5">
@@ -1636,6 +1647,142 @@ function CodexSwitcherMenu({
   )
 }
 
+/**
+ * Account switcher rendered inside the Antigravity usage popover. Lists the
+ * stored Google accounts with per-account usage, lets the user switch the
+ * active account (which also re-points `agy` on Windows), and capture the
+ * account `agy` is currently signed into.
+ */
+export function AntigravityAccountSwitcher(): React.JSX.Element {
+  const accounts = useAppStore((s) => s.rateLimits.antigravityAccounts)
+  const inactive = useAppStore((s) => s.rateLimits.inactiveAntigravityAccounts)
+  const activeUsage = useAppStore((s) => s.rateLimits.antigravity)
+  const [busy, setBusy] = useState(false)
+  const [manageMode, setManageMode] = useState(false)
+
+  /** Index inactive-account usage snapshots by account id for quick row lookup. */
+  const inactiveById = useMemo(() => {
+    const map = new Map<string, InactiveAccountUsage>()
+    for (const entry of inactive) {
+      map.set(entry.accountId, entry)
+    }
+    return map
+  }, [inactive])
+
+  /** Run an account action behind a busy guard, logging (never throwing) on failure. */
+  const run = useCallback(async (action: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await action()
+    } catch (err) {
+      // Why: called via `void run(...)`, so an unhandled rejection here (e.g. a
+      // failed keyring write on switch) would be lost — log it and reset busy.
+      console.error('Antigravity account action failed', err)
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  // Why: this component mounts when the popover opens, so capture the account
+  // agy is currently signed into right then — signing into a new account in agy
+  // and opening this menu surfaces it immediately, without waiting for the poll.
+  useEffect(() => {
+    void window.api.rateLimits.refreshAntigravityAccounts().catch(() => {})
+  }, [])
+
+  /** Handle a click on an account row: remove it in manage mode, else switch to it. */
+  const handleAccountAction = useCallback(
+    (account: AntigravityAccountSummary) => {
+      if (manageMode) {
+        void run(() => window.api.rateLimits.removeAntigravityAccount(account.id))
+      } else if (!account.isActive) {
+        void run(() => window.api.rateLimits.selectAntigravityAccount(account.id))
+      }
+    },
+    [manageMode, run]
+  )
+
+  /** Toggle the switcher between switch mode and remove/manage mode. */
+  const toggleManageMode = useCallback((event: Event) => {
+    event.preventDefault()
+    setManageMode((value) => !value)
+  }, [])
+
+  return (
+    <div>
+      {accounts.length > 0 ? (
+        <div className="px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground">
+          {translate('auto.components.status.bar.StatusBar.a051e38c9a', 'Accounts')}
+        </div>
+      ) : null}
+      {accounts.map((account) => {
+        const inactiveUsage = inactiveById.get(account.id)
+        // The active account's usage is the main meter state; inactive accounts
+        // carry their own per-account snapshot.
+        const usageLimits = account.isActive ? activeUsage : (inactiveUsage?.rateLimits ?? null)
+        const isFetching = account.isActive
+          ? activeUsage?.status === 'fetching'
+          : Boolean(inactiveUsage?.isFetching)
+        return (
+          <DropdownMenuItem
+            key={account.id}
+            disabled={busy || (!manageMode && account.isActive)}
+            onSelect={(event) => {
+              event.preventDefault()
+              handleAccountAction(account)
+            }}
+          >
+            <div className="flex w-full flex-col gap-0.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <AgentIcon agent="antigravity" size={12} />
+                <span className="min-w-0 flex-1 truncate">{account.email}</span>
+                {manageMode ? (
+                  <Trash2 size={12} className="shrink-0 text-muted-foreground" />
+                ) : account.isActive ? (
+                  <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+                    {translate('auto.components.status.bar.StatusBar.ff0fbe9311', 'Active')}
+                  </span>
+                ) : null}
+              </div>
+              {!manageMode && usageLimits ? (
+                <InlineUsageBars limits={usageLimits} isFetching={isFetching} />
+              ) : !manageMode && isFetching ? (
+                <InlineUsageSkeleton />
+              ) : null}
+            </div>
+          </DropdownMenuItem>
+        )
+      })}
+      {accounts.length > 0 ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={busy} onSelect={toggleManageMode}>
+            <Trash2 size={12} className="text-muted-foreground" />
+            {manageMode
+              ? translate('auto.components.status.bar.StatusBar.137d65696b', 'Done')
+              : translate('auto.components.status.bar.StatusBar.87a19bd15f', 'Manage accounts')}
+          </DropdownMenuItem>
+        </>
+      ) : null}
+      {manageMode ? (
+        <div className="px-2 py-1 text-[10px] leading-4 text-muted-foreground">
+          {translate(
+            'auto.components.status.bar.StatusBar.73759b7e83',
+            'Removing an account only removes it from Orca; sign out in agy to fully disconnect it.'
+          )}
+        </div>
+      ) : (
+        <div className="px-2 py-1 text-[10px] leading-4 text-muted-foreground">
+          {translate(
+            'auto.components.status.bar.StatusBar.1298e2427b',
+            'Sign in to another Google account in agy to add it here.'
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ProviderDetailsMenu({
   provider,
   compact,
@@ -1692,7 +1839,9 @@ export function ProviderDetailsMenu({
                         ? 'K'
                         : provider.provider === 'minimax'
                           ? 'M'
-                          : 'X'}
+                          : provider.provider === 'antigravity'
+                            ? 'A'
+                            : 'X'}
               </span>
             </span>
           ) : (
@@ -1838,7 +1987,7 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
     return null
   }
 
-  const { claude, codex, gemini, opencodeGo, kimi, minimax } = rateLimits
+  const { claude, codex, gemini, opencodeGo, kimi, minimax, antigravity } = rateLimits
 
   // Why: a provider earns a bar from either a usable live snapshot or durable
   // setup in Settings. The durable path keeps account switchers visible while
@@ -1853,6 +2002,7 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
   const visibleGemini = getVisibleUsageProvider('gemini', gemini, usageSettings)
   const visibleKimi = getVisibleUsageProvider('kimi', kimi, usageSettings)
   const visibleMiniMax = getVisibleUsageProvider('minimax', minimax, usageSettings)
+  const visibleAntigravity = getVisibleUsageProvider('antigravity', antigravity, usageSettings)
   const showClaude =
     visibleClaude !== null &&
     statusBarItems.includes('claude') &&
@@ -1869,6 +2019,12 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
     visibleKimi !== null &&
     statusBarItems.includes('kimi') &&
     isStatusBarItemAvailable('kimi', detectedAgentIds)
+  // Why: Antigravity's `agy` CLI is detected on PATH, so it is detection-gated
+  // like the other per-CLI bars (Claude/Codex/Gemini/Kimi).
+  const showAntigravity =
+    visibleAntigravity !== null &&
+    statusBarItems.includes('antigravity') &&
+    isStatusBarItemAvailable('antigravity', detectedAgentIds)
   // Why: MiniMax is a cookie-auth provider, not a CLI on PATH, so detection-gating
   // doesn't apply (same rationale as OpenCode Go below).
   const showMiniMax = visibleMiniMax !== null && statusBarItems.includes('minimax')
@@ -1888,13 +2044,14 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
     showOpencodeGo ||
     showKimi ||
     showMiniMax ||
+    showAntigravity ||
     showResourceUsage
   // Why: a brand-new user with no provider configured would otherwise see an
   // empty left side of the status bar and wonder what's missing. Settings are
   // included because managed accounts are durable even when live usage
   // snapshots are still hydrating or unavailable after an update.
   const isEmptyUsageState = isUsageEmptyState(
-    { claude, codex, gemini, opencodeGo, kimi, minimax },
+    { claude, codex, gemini, opencodeGo, kimi, minimax, antigravity },
     usageSettings
   )
   // Why: the teaching CTA is a one-time nudge — once the user hides it, keep it
@@ -1906,7 +2063,8 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
     gemini?.status === 'fetching' ||
     opencodeGo?.status === 'fetching' ||
     kimi?.status === 'fetching' ||
-    minimax?.status === 'fetching'
+    minimax?.status === 'fetching' ||
+    antigravity?.status === 'fetching'
 
   const compact = containerWidth < 900
   const iconOnly = containerWidth < 500
@@ -1994,6 +2152,19 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
                   'Open MiniMax usage details'
                 )}
               />
+            )}
+            {showAntigravity && (
+              <ProviderDetailsMenu
+                provider={visibleAntigravity}
+                compact={compact}
+                iconOnly={iconOnly}
+                ariaLabel={translate(
+                  'auto.components.status.bar.StatusBar.97d40905ff',
+                  'Open Antigravity usage details'
+                )}
+              >
+                <AntigravityAccountSwitcher />
+              </ProviderDetailsMenu>
             )}
           </>
         )}
@@ -2148,6 +2319,18 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
             <MiniMaxIcon size={14} />
             {translate('auto.components.status.bar.StatusBar.3bbf140864', 'MiniMax Usage')}
           </DropdownMenuCheckboxItem>
+          {isStatusBarItemAvailable('antigravity', detectedAgentIds) && (
+            <DropdownMenuCheckboxItem
+              checked={statusBarItems.includes('antigravity')}
+              onCheckedChange={() => {
+                recordFeatureInteraction('usage-tracking')
+                toggleStatusBarItem('antigravity')
+              }}
+            >
+              <AgentIcon agent="antigravity" size={14} />
+              {translate('auto.components.status.bar.StatusBar.fc54bb062c', 'Antigravity Usage')}
+            </DropdownMenuCheckboxItem>
+          )}
           <DropdownMenuCheckboxItem
             checked={statusBarItems.includes('ssh')}
             onCheckedChange={() => {

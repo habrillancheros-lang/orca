@@ -14,11 +14,14 @@ describe('RateLimitState', () => {
       opencodeGo: null,
       kimi: null,
       minimax: null,
+      antigravity: null,
       minimaxCookieConfigured: false,
       claudeTarget: { runtime: 'host', wslDistro: null },
       codexTarget: { runtime: 'host', wslDistro: null },
       inactiveClaudeAccounts: [],
-      inactiveCodexAccounts: []
+      inactiveCodexAccounts: [],
+      antigravityAccounts: [],
+      inactiveAntigravityAccounts: []
     }
 
     expect(state.minimax).toBeNull()

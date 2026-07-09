@@ -44,7 +44,7 @@ export type UsageRateLimitMetadata = {
 }
 
 export type ProviderRateLimits = {
-  provider: 'claude' | 'codex' | 'gemini' | 'opencode-go' | 'kimi' | 'minimax'
+  provider: 'claude' | 'codex' | 'gemini' | 'opencode-go' | 'kimi' | 'minimax' | 'antigravity'
   /** 5-hour session window, null if not available. */
   session: RateLimitWindow | null
   /** 7-day weekly window, null if not available. */
@@ -95,6 +95,13 @@ export type InactiveAccountUsage = {
   isFetching: boolean
 }
 
+/** A stored Antigravity Google account, surfaced to the status-bar switcher. */
+export type AntigravityAccountSummary = {
+  id: string
+  email: string
+  isActive: boolean
+}
+
 export type RateLimitState = {
   claude: ProviderRateLimits | null
   codex: ProviderRateLimits | null
@@ -102,6 +109,7 @@ export type RateLimitState = {
   opencodeGo: ProviderRateLimits | null
   kimi: ProviderRateLimits | null
   minimax: ProviderRateLimits | null
+  antigravity: ProviderRateLimits | null
   /**
    * True when a MiniMax session cookie is persisted on disk. The cookie lives
    * outside GlobalSettings, so this flag is the durable signal that the
@@ -113,4 +121,8 @@ export type RateLimitState = {
   codexTarget: RateLimitRuntimeTarget
   inactiveClaudeAccounts: InactiveAccountUsage[]
   inactiveCodexAccounts: InactiveAccountUsage[]
+  /** All stored Antigravity accounts (active + inactive) for the switcher. */
+  antigravityAccounts: AntigravityAccountSummary[]
+  /** Per-account usage for the non-active Antigravity accounts. */
+  inactiveAntigravityAccounts: InactiveAccountUsage[]
 }
