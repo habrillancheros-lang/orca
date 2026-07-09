@@ -118,6 +118,7 @@ import {
   updatePRState,
   updatePRTitle,
   _getMergeQueueCacheSizeForTests,
+  _getTrackedUpstreamBranchCacheSizesForTests,
   _resetOwnerRepoCache,
   _resetMergeQueueCacheForTests,
   __resetTrackedUpstreamBranchCacheForTests
@@ -1784,6 +1785,22 @@ describe('getPRForBranch', () => {
       (args as string[]).includes('refs/heads')
     )
     expect(trackedUpstreamCalls).toHaveLength(1)
+  })
+
+  it('does not retain tracked-upstream probe generations after probes finish', async () => {
+    getOwnerRepoMock.mockResolvedValue({ owner: 'acme', repo: 'widgets' })
+    ghExecFileAsyncMock.mockResolvedValue({ stdout: JSON.stringify([]) })
+    gitExecFileAsyncMock.mockResolvedValue({ stdout: 'feature\0\n', stderr: '' })
+
+    await getPRForBranch('/repo-root-1', 'feature')
+    await getPRForBranch('/repo-root-2', 'feature')
+    await getPRForBranch('/repo-root-3', 'feature')
+
+    expect(_getTrackedUpstreamBranchCacheSizesForTests()).toEqual({
+      snapshots: 3,
+      inFlight: 0,
+      generations: 0
+    })
   })
 
   it('does not fan out tracked-upstream probes after a transient for-each-ref failure', async () => {
