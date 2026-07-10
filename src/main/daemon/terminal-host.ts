@@ -67,6 +67,9 @@ export type TerminalHostOptions = {
   // Why: production keeps a large cap, but tests need a small deterministic cap
   // without spawning thousands of full terminal sessions.
   maxTombstones?: number
+  // Why: lets the daemon server re-evaluate idle-exit eligibility on every
+  // session-map transition instead of polling the host.
+  onSessionCountChange?: () => void
 }
 
 export class TerminalHost {
@@ -75,11 +78,21 @@ export class TerminalHost {
   private spawnSubprocess: TerminalHostOptions['spawnSubprocess']
   private onFinalCheckpoint: TerminalHostOptions['onFinalCheckpoint']
   private maxTombstones: number
+  private onSessionCountChange: TerminalHostOptions['onSessionCountChange']
+  private disposed = false
 
   constructor(opts: TerminalHostOptions) {
     this.spawnSubprocess = opts.spawnSubprocess
     this.onFinalCheckpoint = opts.onFinalCheckpoint
     this.maxTombstones = opts.maxTombstones ?? DEFAULT_MAX_TOMBSTONES
+    this.onSessionCountChange = opts.onSessionCountChange
+  }
+
+  // Why: counts every tracked session — alive, terminating, or exited-but-not-
+  // yet-reaped. Idle-exit must stay conservative: any entry in the map means
+  // the daemon may still owe someone state, so it is not idle.
+  sessionCount(): number {
+    return this.sessions.size
   }
 
   /**
@@ -89,6 +102,11 @@ export class TerminalHost {
    * already deliver them through shell launch arguments.
    */
   async createOrAttach(opts: CreateOrAttachOptions): Promise<CreateOrAttachResult> {
+    // Why: a request that slips in while the daemon is shutting down must not
+    // spawn a PTY the dying process would silently take down with it.
+    if (this.disposed) {
+      throw new Error('TerminalHost is disposed')
+    }
     const existing = this.sessions.get(opts.sessionId)
 
     // Why: a session that has been asked to terminate (kill() called but the
@@ -151,6 +169,7 @@ export class TerminalHost {
     })
 
     this.sessions.set(opts.sessionId, session)
+    this.onSessionCountChange?.()
 
     const token = session.attachClient(opts.streamClient)
 
@@ -218,6 +237,7 @@ export class TerminalHost {
     }
     session.dispose()
     this.sessions.delete(sessionId)
+    this.onSessionCountChange?.()
   }
 
   signal(sessionId: string, sig: string): void {
@@ -322,6 +342,7 @@ export class TerminalHost {
   }
 
   dispose(): void {
+    this.disposed = true
     // Why: write final checkpoints before killing sessions so graceful shutdown
     // has zero data loss. The checkpoint callback writes synchronously to disk.
     if (this.onFinalCheckpoint) {
@@ -358,6 +379,7 @@ export class TerminalHost {
     }
     this.sessions.clear()
     this.killedTombstones.clear()
+    this.onSessionCountChange?.()
   }
 
   private getAliveSession(sessionId: string): Session {
