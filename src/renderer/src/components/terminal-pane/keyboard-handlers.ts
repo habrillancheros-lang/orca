@@ -23,6 +23,7 @@ import { splitTerminalPaneWithInheritedCwd } from './terminal-pane-split-with-in
 import { useAppStore } from '@/store'
 import { recordTerminalUserInputForLeaf } from './terminal-input-activity'
 import { isLocalWindowsConptyPaneForCtrlArrow } from './terminal-ctrl-arrow-conpty'
+import { resolveTerminalInputHostPlatform } from './terminal-input-host-platform'
 import {
   markTerminalFollowOutput,
   markTerminalPinnedViewport,
@@ -300,7 +301,17 @@ export function useTerminalKeyboardShortcuts({
         optionKeyLocation,
         isWindows,
         keybindings,
-        isLocalWindowsConptyPane
+        isLocalWindowsConptyPane,
+        () =>
+          resolveTerminalInputHostPlatform({
+            clientPlatform: shortcutPlatform,
+            state: useAppStore.getState(),
+            worktreeId,
+            transport:
+              paneTransportsRef.current.get(
+                (manager.getActivePane() ?? manager.getPanes()[0])?.id ?? -1
+              ) ?? null
+          }) === 'win32'
       )
       if (!action) {
         return

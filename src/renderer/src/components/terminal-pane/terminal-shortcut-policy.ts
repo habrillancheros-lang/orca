@@ -58,7 +58,10 @@ export function resolveTerminalShortcutAction(
   // ConPTY (PowerShell/cmd via PSReadLine). Only consulted for the Ctrl+Arrow
   // word-nav rule below, so the execution-host lookup it performs stays off the
   // hot path for every other keystroke.
-  isLocalWindowsConptyPane?: () => boolean
+  isLocalWindowsConptyPane?: () => boolean,
+  // Why: keybindings follow the client OS, but terminal byte protocols follow
+  // the PTY host. They differ for macOS clients attached to Windows runtimes.
+  isWindowsTerminalHost: () => boolean = () => isWindows
 ): TerminalShortcutAction | null {
   const platform: NodeJS.Platform = isMac ? 'darwin' : isWindows ? 'win32' : 'linux'
   if (!event.repeat) {
@@ -120,7 +123,7 @@ export function resolveTerminalShortcutAction(
   ) {
     // Why: Codex on Windows PowerShell treats CSI-u Shift+Enter as inert,
     // while the Alt+Enter byte path inserts a composer newline.
-    return { type: 'sendInput', data: isWindows ? '\x1b\r' : '\x1b[13;2u' }
+    return { type: 'sendInput', data: isWindowsTerminalHost() ? '\x1b\r' : '\x1b[13;2u' }
   }
 
   if (
