@@ -455,15 +455,15 @@ function invalidateDetectedWorktreeScanCache(repoId: string): void {
   const keyPrefix = `${repoId}\0`
   for (const key of new Set([
     ...detectedWorktreeScanCache.keys(),
-    ...detectedWorktreeScanInFlight.keys(),
-    ...detectedWorktreeScanGenerations.keys()
+    ...detectedWorktreeScanInFlight.keys()
   ])) {
     if (!key.startsWith(keyPrefix)) {
       continue
     }
     detectedWorktreeScanCache.delete(key)
-    detectedWorktreeScanInFlight.delete(key)
-    detectedWorktreeScanGenerations.set(key, (detectedWorktreeScanGenerations.get(key) ?? 0) + 1)
+    if (detectedWorktreeScanInFlight.delete(key)) {
+      detectedWorktreeScanGenerations.set(key, (detectedWorktreeScanGenerations.get(key) ?? 0) + 1)
+    }
   }
 }
 
@@ -473,6 +473,18 @@ export function __resetDetectedWorktreeScanCacheForTests(): void {
   detectedWorktreeScanCache.clear()
   detectedWorktreeScanInFlight.clear()
   detectedWorktreeScanGenerations.clear()
+}
+
+export function __getDetectedWorktreeScanCacheStatsForTests(): {
+  cacheSize: number
+  inFlightSize: number
+  generationSize: number
+} {
+  return {
+    cacheSize: detectedWorktreeScanCache.size,
+    inFlightSize: detectedWorktreeScanInFlight.size,
+    generationSize: detectedWorktreeScanGenerations.size
+  }
 }
 
 async function listDetectedGitWorktrees(
@@ -514,8 +526,14 @@ async function listDetectedGitWorktrees(
     }
     return { gitWorktrees, fresh: isCurrentGeneration }
   } finally {
-    if (detectedWorktreeScanInFlight.get(cacheKey) === scan) {
+    const currentInFlightScan = detectedWorktreeScanInFlight.get(cacheKey)
+    if (currentInFlightScan === scan) {
       detectedWorktreeScanInFlight.delete(cacheKey)
+      detectedWorktreeScanGenerations.delete(cacheKey)
+    } else if (!currentInFlightScan) {
+      // Why: invalidation detaches stale scans from the in-flight map; their
+      // generation marker is needed only until the detached scan settles.
+      detectedWorktreeScanGenerations.delete(cacheKey)
     }
   }
 }
