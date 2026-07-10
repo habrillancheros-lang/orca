@@ -20,6 +20,7 @@ import {
   classifyQuickOpenGitEntry,
   createQuickOpenReaddirBudget,
   expandQuickOpenGitFilesWithNestedRepos,
+  expandQuickOpenIgnoredGitEntries,
   isQuickOpenReaddirBudgetError,
   listQuickOpenFilesWithReaddir,
   parseQuickOpenGitLsFilesEntry
@@ -105,6 +106,75 @@ describe('quick-open readdir walk', () => {
     ).resolves.toEqual(['README.md', 'bin/run', 'scratch.txt'])
 
     expect(lstatMock).not.toHaveBeenCalled()
+  })
+
+  it('ignored-entry expansion keeps files and drops blocklisted paths without lstat', async () => {
+    await expect(
+      expandQuickOpenIgnoredGitEntries({
+        rootPath: '/unused/root',
+        gitPaths: ['root.env', 'docs/notes.local.md', 'node_modules/pkg/index.js', '.cache/blob']
+      })
+    ).resolves.toEqual(['root.env', 'docs/notes.local.md'])
+
+    expect(lstatMock).not.toHaveBeenCalled()
+  })
+
+  it('ignored-entry expansion fills collapsed ignored dirs and drops blocklisted ones', async () => {
+    const root = await makeTempRoot()
+    await writeRel(root, 'dist/generated.js')
+    await writeRel(root, 'dist/assets/logo.svg')
+    await writeRel(root, 'node_modules/pkg/index.js')
+
+    const result = await expandQuickOpenIgnoredGitEntries({
+      rootPath: root,
+      gitPaths: ['dist/', 'node_modules/', 'root.env']
+    })
+
+    expect(result.sort()).toEqual(['dist/assets/logo.svg', 'dist/generated.js', 'root.env'])
+  })
+
+  it('ignored-entry expansion prunes exclude prefixes inside collapsed dirs', async () => {
+    const root = await makeTempRoot()
+    await writeRel(root, 'dist/keep.js')
+    await writeRel(root, 'dist/skipped/drop.js')
+
+    const result = await expandQuickOpenIgnoredGitEntries({
+      rootPath: root,
+      gitPaths: ['dist/', 'packages/other/ignored.log'],
+      excludePathPrefixes: ['dist/skipped', 'packages/other']
+    })
+
+    expect(result).toEqual(['dist/keep.js'])
+  })
+
+  it('ignored-entry expansion keeps partial results on budget exhaustion instead of rejecting', async () => {
+    const root = await makeTempRoot()
+    await writeRel(root, 'dist/a.js')
+    await writeRel(root, 'dist/b.js')
+    await writeRel(root, 'coverage-out/c.js')
+
+    const result = await expandQuickOpenIgnoredGitEntries({
+      rootPath: root,
+      gitPaths: ['root.env', 'dist/', 'coverage-out/'],
+      budget: createQuickOpenReaddirBudget({ maxFiles: 2 })
+    })
+
+    // dist/ fits the remaining budget; coverage-out/ exceeds it, which stops
+    // expansion but keeps everything collected so far instead of rejecting.
+    expect(result.sort()).toEqual(['dist/a.js', 'dist/b.js', 'root.env'])
+  })
+
+  it('ignored-entry expansion stops with a cancellation error when the signal aborts', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      expandQuickOpenIgnoredGitEntries({
+        rootPath: '/unused/root',
+        gitPaths: ['root.env'],
+        signal: controller.signal
+      })
+    ).rejects.toSatisfy(isFileListingCancellation)
   })
 
   it('classifies nested repo placeholders without confusing extensionless files', async () => {

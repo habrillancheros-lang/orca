@@ -4,6 +4,7 @@ import { buildGitLsFilesArgsForQuickOpen } from '../../shared/quick-open-filter'
 import {
   createQuickOpenReaddirBudget,
   expandQuickOpenGitFilesWithNestedRepos,
+  expandQuickOpenIgnoredGitEntries,
   listQuickOpenFilesWithReaddir
 } from '../../shared/quick-open-readdir-walk'
 
@@ -61,7 +62,8 @@ export async function listFilesWithGit(
     })
   }
 
-  const gitPaths = new Set<string>()
+  const primaryPaths = new Set<string>()
+  const ignoredPaths = new Set<string>()
   const { primary, ignoredPass } = buildGitLsFilesArgsForQuickOpen(excludePathPrefixes)
   const children: {
     child: ChildProcess
@@ -69,7 +71,7 @@ export async function listFilesWithGit(
     reject: (error: Error) => void
   }[] = []
 
-  const runGitLsFiles = (args: string[]): Promise<void> => {
+  const runGitLsFiles = (args: string[], sink: Set<string>): Promise<void> => {
     return new Promise((resolve, reject) => {
       let buf = ''
       let done = false
@@ -78,7 +80,7 @@ export async function listFilesWithGit(
         if (!path) {
           return
         }
-        gitPaths.add(path)
+        sink.add(path)
       }
 
       // Why: git ls-files outputs paths relative to cwd, so we set cwd to
@@ -169,8 +171,9 @@ export async function listFilesWithGit(
   }
 
   const killSurvivors = (): void => {
-    // Why: Promise.all rejects on the first failed pass; cancel the sibling so
-    // a stuck git process cannot keep scanning after Quick Open has failed.
+    // Why: a primary-pass failure rejects Promise.all immediately; cancel the
+    // sibling so a stuck git process cannot keep scanning after Quick Open
+    // has failed.
     for (const entry of children) {
       if (entry.isDone()) {
         continue
@@ -183,15 +186,39 @@ export async function listFilesWithGit(
   }
 
   try {
-    await Promise.all([runGitLsFiles(primary), runGitLsFiles(ignoredPass)])
+    await Promise.all([
+      runGitLsFiles(primary, primaryPaths),
+      // Why: ignored files are supplementary — a failed or timed-out ignored
+      // pass must not discard the primary listing the user actually needs.
+      // Entries streamed before the failure are kept.
+      runGitLsFiles(ignoredPass, ignoredPaths).catch((err: Error) => {
+        console.warn('[quick-open] git ignored-file pass failed; keeping primary results:', err)
+      })
+    ])
   } catch (err) {
     killSurvivors()
     throw err
   }
 
-  return expandQuickOpenGitFilesWithNestedRepos({
+  // Why: one budget across both expansions so their combined readdir work
+  // stays bounded; the primary (nested-repo) expansion runs first because
+  // tracked files matter more than ignored-file coverage.
+  const budget = createQuickOpenReaddirBudget()
+  const files = new Set(
+    await expandQuickOpenGitFilesWithNestedRepos({
+      rootPath,
+      gitPaths: primaryPaths,
+      excludePathPrefixes,
+      budget
+    })
+  )
+  for (const ignoredFile of await expandQuickOpenIgnoredGitEntries({
     rootPath,
-    gitPaths,
-    excludePathPrefixes
-  })
+    gitPaths: ignoredPaths,
+    excludePathPrefixes,
+    budget
+  })) {
+    files.add(ignoredFile)
+  }
+  return Array.from(files)
 }

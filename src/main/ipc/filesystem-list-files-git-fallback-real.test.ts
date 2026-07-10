@@ -116,6 +116,37 @@ describe('filesystem-list-files real git fallback', () => {
     expect(result).not.toContain('packages/app/.git/config')
   })
 
+  it('surfaces ignored files via collapsed-directory expansion while pruning caches', async () => {
+    checkRgAvailableMock.mockResolvedValue(false)
+    tempDir = await mkdtemp(join(tmpdir(), 'orca-quick-open-ignored-'))
+    const repoPath = join(tempDir, 'repo')
+    await initRepo(repoPath)
+    await writeRel(repoPath, '.gitignore', 'node_modules/\ndist/\n*.env\n')
+    await writeRel(repoPath, 'src/index.ts')
+    await writeRel(repoPath, 'dist/generated.js')
+    await writeRel(repoPath, 'dist/assets/logo.svg')
+    await writeRel(repoPath, 'node_modules/pkg/index.js')
+    await writeRel(repoPath, 'root.env')
+    await execFile('git', ['add', '.gitignore', 'src/index.ts'], { cwd: repoPath })
+
+    const result = await listQuickOpenFiles(repoPath, makeStore(repoPath))
+
+    // dist/ arrives from git as a collapsed --directory entry; the budgeted
+    // readdir expansion fills it back in, while node_modules stays pruned.
+    expect(result).toEqual(
+      expect.arrayContaining([
+        '.gitignore',
+        'src/index.ts',
+        'dist/generated.js',
+        'dist/assets/logo.svg',
+        'root.env'
+      ])
+    )
+    expect(result).not.toContain('dist')
+    expect(result).not.toContain('dist/')
+    expect(result.some((path) => path.startsWith('node_modules'))).toBe(false)
+  })
+
   it('walks a non-git root instead of returning an empty git fallback result', async () => {
     checkRgAvailableMock.mockResolvedValue(false)
     tempDir = await mkdtemp(join(tmpdir(), 'orca-quick-open-non-git-'))

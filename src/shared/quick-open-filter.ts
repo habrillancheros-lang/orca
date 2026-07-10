@@ -358,24 +358,51 @@ export type GitLsFilesArgs = {
   ignoredPass: string[]
 }
 
+// Why: exclude pathspecs bound git's OUTPUT, not its walk — git still
+// traverses excluded trees and filters entries afterward. They keep
+// blocklisted paths (e.g. a node_modules that is not gitignored) from
+// flooding the primary pass with entries the client filter drops anyway.
+// A leading `**/` matches at the root too, so two forms per name suffice.
+function buildBlocklistGitExcludePathspecs(): string[] {
+  const out: string[] = []
+  for (const name of [NON_DOTTED_PRUNE, ...HIDDEN_DIR_BLOCKLIST]) {
+    const escaped = escapeGlob(name)
+    out.push(`:(exclude,glob)**/${escaped}`, `:(exclude,glob)**/${escaped}/**`)
+  }
+  for (const relPath of HIDDEN_PATH_BLOCKLIST) {
+    const escaped = escapeGlobPath(relPath)
+    out.push(`:(exclude,glob)**/${escaped}`, `:(exclude,glob)**/${escaped}/**`)
+  }
+  return out
+}
+
 /**
  * Build the two `git ls-files` arg arrays for Quick Open. Exclude prefixes
  * are encoded as `:(exclude,glob)` pathspecs; a positive `.` pathspec is
  * prepended so exclude-only pathspecs do not depend on git's edge-case
  * defaults.
  *
- * The ignored pass asks git for ignored untracked files. Non-git roots keep
- * their existing non-git fallback limits in the callers.
+ * The ignored pass asks git for ignored untracked files. `--directory` is
+ * what keeps it bounded on huge repos: fully-ignored directories collapse to
+ * a single `dir/` entry instead of being enumerated file-by-file, so git
+ * never walks giant caches (pathspecs alone do not prune the walk). Callers
+ * expand non-blocklisted collapsed dirs with the budgeted readdir walk.
+ * Known trade-off: ignored files inside untracked-not-ignored directories
+ * are not surfaced (git does not descend untracked dirs in this mode); on
+ * the large repos that motivated this the ignored pass previously timed out,
+ * so those files were never listed there either.
+ *
+ * Non-git roots keep their existing non-git fallback limits in the callers.
  */
 export function buildGitLsFilesArgsForQuickOpen(
   excludePathPrefixes: readonly string[] = []
 ): GitLsFilesArgs {
-  const excludeSpecs: string[] = []
+  const excludeSpecs = buildBlocklistGitExcludePathspecs()
   for (const prefix of excludePathPrefixes) {
     excludeSpecs.push(`:(exclude,glob)${escapeGlobPath(prefix)}`)
     excludeSpecs.push(`:(exclude,glob)${escapeGlobPath(prefix)}/**`)
   }
-  const trailingPathspecs = excludeSpecs.length > 0 ? ['--', '.', ...excludeSpecs] : []
+  const trailingPathspecs = ['--', '.', ...excludeSpecs]
 
   // Why: NUL preserves real Git paths; stage mode identifies gitlinks without
   // lstat probes for ordinary tracked files.
@@ -386,6 +413,8 @@ export function buildGitLsFilesArgsForQuickOpen(
     '--others',
     '--ignored',
     '--exclude-standard',
+    '--directory',
+    '--no-empty-directory',
     ...trailingPathspecs
   ]
   return { primary, ignoredPass }

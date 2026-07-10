@@ -258,3 +258,78 @@ export async function expandQuickOpenGitFilesWithNestedRepos(opts: {
 
   return Array.from(files)
 }
+
+/**
+ * Expand the ignored-pass output of `git ls-files --ignored --directory`.
+ * Plain entries are ignored files and are kept as-is; `dir/` entries are
+ * fully-ignored directories that git collapsed without walking — blocklisted
+ * ones are dropped, the rest are filled in with the budgeted readdir walk.
+ *
+ * Budget exhaustion stops expansion and keeps what was collected so far.
+ * This intentionally diverges from the whole-listing walkers, which reject
+ * on budget: there, truncation silently loses tracked files; here it only
+ * shortens ignored-file coverage while the primary listing stays complete.
+ */
+export async function expandQuickOpenIgnoredGitEntries(opts: {
+  rootPath: string
+  gitPaths: Iterable<string>
+  excludePathPrefixes?: readonly string[]
+  budget?: QuickOpenReaddirBudget
+  signal?: AbortSignal
+}): Promise<string[]> {
+  const files = new Set<string>()
+  const excludePathPrefixes = opts.excludePathPrefixes ?? []
+  const budget = opts.budget ?? createQuickOpenReaddirBudget()
+
+  const addFinalPath = (relPath: string): void => {
+    if (!relPath) {
+      return
+    }
+    if (shouldExcludeQuickOpenRelPath(relPath, excludePathPrefixes)) {
+      return
+    }
+    if (shouldIncludeQuickOpenPath(relPath)) {
+      files.add(relPath)
+    }
+  }
+
+  for (const rawPath of opts.gitPaths) {
+    throwIfFileListingCancelled(opts.signal)
+    if (Date.now() > budget.deadlineMs) {
+      break
+    }
+
+    const parsed = parseQuickOpenGitLsFilesEntry(rawPath)
+    const relPath = normalizeGitEntry(parsed.path)
+    if (!relPath) {
+      continue
+    }
+    if (!parsed.isUntrackedDir) {
+      addFinalPath(relPath)
+      continue
+    }
+    if (
+      shouldExcludeQuickOpenRelPath(relPath, excludePathPrefixes) ||
+      !shouldIncludeQuickOpenPath(relPath)
+    ) {
+      continue
+    }
+    try {
+      const nestedFiles = await listQuickOpenFilesWithReaddir(joinRootRel(opts.rootPath, relPath), {
+        excludePathPrefixes: rebaseExcludePrefixesForNestedRepo(excludePathPrefixes, relPath),
+        budget,
+        signal: opts.signal
+      })
+      for (const nestedFile of nestedFiles) {
+        addFinalPath(`${relPath}/${nestedFile}`)
+      }
+    } catch (err) {
+      if (!isQuickOpenReaddirBudgetError(err)) {
+        throw err
+      }
+      break
+    }
+  }
+
+  return Array.from(files)
+}

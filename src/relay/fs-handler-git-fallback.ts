@@ -10,7 +10,11 @@ import { spawn } from 'node:child_process'
 import { fileListingCancellationError } from '../shared/file-listing-cancellation'
 import type { SearchOptions, SearchResult } from './fs-handler-utils'
 import { buildGitLsFilesArgsForQuickOpen } from '../shared/quick-open-filter'
-import { expandQuickOpenGitFilesWithNestedRepos } from '../shared/quick-open-readdir-walk'
+import {
+  createQuickOpenReaddirBudget,
+  expandQuickOpenGitFilesWithNestedRepos,
+  expandQuickOpenIgnoredGitEntries
+} from '../shared/quick-open-readdir-walk'
 import {
   buildGitGrepArgs,
   buildSubmatchRegex,
@@ -39,7 +43,8 @@ export function listFilesWithGit(
   if (signal?.aborted) {
     return Promise.reject(fileListingCancellationError(signal))
   }
-  const gitPaths = new Set<string>()
+  const primaryPaths = new Set<string>()
+  const ignoredPaths = new Set<string>()
   const { primary, ignoredPass } = buildGitLsFilesArgsForQuickOpen(excludePathPrefixes)
   const children: {
     child: ReturnType<typeof spawn>
@@ -47,7 +52,7 @@ export function listFilesWithGit(
     reject: (error: Error) => void
   }[] = []
 
-  const runGitLsFiles = (args: string[]): Promise<void> => {
+  const runGitLsFiles = (args: string[], sink: Set<string>): Promise<void> => {
     return new Promise((resolve, reject) => {
       let buf = ''
       let done = false
@@ -56,7 +61,7 @@ export function listFilesWithGit(
         if (!path) {
           return
         }
-        gitPaths.add(path)
+        sink.add(path)
       }
 
       const child = spawn('git', ['ls-files', ...args], {
@@ -171,15 +176,47 @@ export function listFilesWithGit(
   const onAbort = (): void => killSurvivors('git ls-files cancelled')
   signal?.addEventListener('abort', onAbort, { once: true })
 
-  return Promise.all([runGitLsFiles(primary), runGitLsFiles(ignoredPass)])
-    .then(() =>
-      expandQuickOpenGitFilesWithNestedRepos({
+  return Promise.all([
+    runGitLsFiles(primary, primaryPaths),
+    // Why: ignored files are supplementary — a failed or timed-out ignored
+    // pass must not discard the primary listing the user actually needs.
+    // Entries streamed before the failure are kept. A cancelled scan still
+    // rejects: the abort rejects the primary pass (or the expansion's
+    // cancellation check throws) below.
+    runGitLsFiles(ignoredPass, ignoredPaths).catch((err: Error) => {
+      if (!signal?.aborted) {
+        console.warn(
+          '[relay quick-open] git ignored-file pass failed; keeping primary results:',
+          err
+        )
+      }
+    })
+  ])
+    .then(async () => {
+      // Why: one budget across both expansions so their combined readdir work
+      // stays bounded; the primary (nested-repo) expansion runs first because
+      // tracked files matter more than ignored-file coverage.
+      const budget = createQuickOpenReaddirBudget()
+      const files = new Set(
+        await expandQuickOpenGitFilesWithNestedRepos({
+          rootPath,
+          gitPaths: primaryPaths,
+          excludePathPrefixes,
+          budget,
+          signal
+        })
+      )
+      for (const ignoredFile of await expandQuickOpenIgnoredGitEntries({
         rootPath,
-        gitPaths,
+        gitPaths: ignoredPaths,
         excludePathPrefixes,
+        budget,
         signal
-      })
-    )
+      })) {
+        files.add(ignoredFile)
+      }
+      return Array.from(files)
+    })
     .catch((err) => {
       killSurvivors('git ls-files canceled after sibling failure')
       if (signal?.aborted) {

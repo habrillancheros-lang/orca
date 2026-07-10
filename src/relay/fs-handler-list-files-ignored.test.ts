@@ -128,18 +128,56 @@ describe('relay quick open ignored file listing', () => {
     await expect(promise).resolves.toEqual(['src/index.ts', 'tab\tfile.txt', 'dist/generated.js'])
 
     const ignoredArgs = spawnMock.mock.calls[1][1] as string[]
-    expect(ignoredArgs).toEqual([
+    expect(ignoredArgs.slice(0, 8)).toEqual([
       'ls-files',
       '-z',
       '-s',
       '--others',
       '--ignored',
       '--exclude-standard',
-      '--',
-      '.',
-      ':(exclude,glob)packages/other',
-      ':(exclude,glob)packages/other/**'
+      '--directory',
+      '--no-empty-directory'
     ])
+    expect(ignoredArgs).toContain('--')
+    expect(ignoredArgs).toContain('.')
+    expect(ignoredArgs).toContain(':(exclude,glob)**/node_modules')
+    expect(ignoredArgs).toContain(':(exclude,glob)**/node_modules/**')
+    expect(ignoredArgs).toContain(':(exclude,glob)packages/other')
+    expect(ignoredArgs).toContain(':(exclude,glob)packages/other/**')
+  })
+
+  it('git fallback expands collapsed ignored directories and drops blocklisted ones', async () => {
+    const root = await makeTempRoot()
+    await writeRel(root, 'src/index.ts')
+    await writeRel(root, 'dist/generated.js')
+    await writeRel(root, 'dist/assets/logo.svg')
+    await writeRel(root, 'node_modules/pkg/index.js')
+
+    const primaryProc = createMockProcess()
+    const ignoredProc = createMockProcess()
+    let callIndex = 0
+
+    spawnMock.mockImplementation(() => {
+      callIndex++
+      return callIndex === 1 ? primaryProc : ignoredProc
+    })
+
+    const promise = listFilesWithGit(root)
+
+    setTimeout(() => {
+      ;(primaryProc.stdout as unknown as EventEmitter).emit(
+        'data',
+        `${staged('100644', 'src/index.ts')}\0`
+      )
+      primaryProc.emit('close', 0, null)
+
+      // --directory collapses fully-ignored dirs to a single trailing-slash entry.
+      ;(ignoredProc.stdout as unknown as EventEmitter).emit('data', 'dist/\0node_modules/\0')
+      ignoredProc.emit('close', 0, null)
+    }, 10)
+
+    const files = await promise
+    expect(files.sort()).toEqual(['dist/assets/logo.svg', 'dist/generated.js', 'src/index.ts'])
   })
 
   it('git fallback fills nested git repos returned as root-relative placeholders', async () => {
@@ -178,7 +216,7 @@ describe('relay quick open ignored file listing', () => {
     ])
   })
 
-  it('git fallback rejects signal exits instead of returning partial results', async () => {
+  it('git fallback keeps primary results when the ignored pass is killed', async () => {
     const primaryProc = createMockProcess()
     const ignoredProc = createMockProcess()
     let callIndex = 0
@@ -194,14 +232,15 @@ describe('relay quick open ignored file listing', () => {
       ;(primaryProc.stdout as unknown as EventEmitter).emit('data', 'src/index.ts\0')
       primaryProc.emit('close', 0, null)
 
+      // Entries streamed before the kill are kept alongside the primary pass.
       ;(ignoredProc.stdout as unknown as EventEmitter).emit('data', 'dist/generated.js\0')
       ignoredProc.emit('close', null, 'SIGTERM')
     }, 10)
 
-    await expect(promise).rejects.toThrow('git ls-files killed by SIGTERM')
+    await expect(promise).resolves.toEqual(['src/index.ts', 'dist/generated.js'])
   })
 
-  it('git fallback rejects non-zero exits instead of expanding a partial result set', async () => {
+  it('git fallback keeps primary results when the ignored pass exits non-zero', async () => {
     const primaryProc = createMockProcess()
     const ignoredProc = createMockProcess()
     let callIndex = 0
@@ -218,6 +257,51 @@ describe('relay quick open ignored file listing', () => {
       primaryProc.emit('close', 0, null)
 
       ignoredProc.emit('close', 128, null)
+    }, 10)
+
+    await expect(promise).resolves.toEqual(['src/index.ts'])
+  })
+
+  it('git fallback rejects when the primary pass is killed', async () => {
+    const primaryProc = createMockProcess()
+    const ignoredProc = createMockProcess()
+    let callIndex = 0
+
+    spawnMock.mockImplementation(() => {
+      callIndex++
+      return callIndex === 1 ? primaryProc : ignoredProc
+    })
+
+    const promise = listFilesWithGit('/remote/root')
+
+    setTimeout(() => {
+      ;(primaryProc.stdout as unknown as EventEmitter).emit('data', 'src/index.ts\0')
+      primaryProc.emit('close', null, 'SIGTERM')
+
+      ;(ignoredProc.stdout as unknown as EventEmitter).emit('data', 'dist/generated.js\0')
+      ignoredProc.emit('close', 0, null)
+    }, 10)
+
+    await expect(promise).rejects.toThrow('git ls-files killed by SIGTERM')
+  })
+
+  it('git fallback rejects when the primary pass exits non-zero', async () => {
+    const primaryProc = createMockProcess()
+    const ignoredProc = createMockProcess()
+    let callIndex = 0
+
+    spawnMock.mockImplementation(() => {
+      callIndex++
+      return callIndex === 1 ? primaryProc : ignoredProc
+    })
+
+    const promise = listFilesWithGit('/remote/root')
+
+    setTimeout(() => {
+      primaryProc.emit('close', 128, null)
+
+      ;(ignoredProc.stdout as unknown as EventEmitter).emit('data', 'dist/generated.js\0')
+      ignoredProc.emit('close', 0, null)
     }, 10)
 
     await expect(promise).rejects.toThrow('git ls-files exited with code 128')
