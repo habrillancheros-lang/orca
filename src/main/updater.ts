@@ -77,6 +77,10 @@ let updateInstallCommitted = false
 let quitAndInstallNativeInvoked = false
 let persistLastUpdateCheckAt: ((timestamp: number) => void) | null = null
 let _getLastUpdateCheckAt: (() => number | null) | null = null
+// Why: persisted channel selection lives in the UI store (Settings > Updates);
+// injected here so background and menu checks can honor it without importing
+// the store directly. `null` (test/dev) is treated as 'stable'.
+let _getReleaseChannel: (() => 'stable' | 'prerelease' | null) | null = null
 let backgroundCheckLaunchPending = false
 // Why: a manually promoted background check can emit an error event before the
 // paired promise catch runs; keep the promotion attached to that launch.
@@ -1102,6 +1106,12 @@ function runBackgroundUpdateCheck(
   // the persisted pending id for ordinary background checks so a nudge-driven
   // card can still be dismissed correctly after relaunch or a later 24h check.
   activeUpdateNudgeId = nudgeId
+  // Why: a persisted 'prerelease' channel must drive background checks (auto
+  // 24h timer, app focus resume, nudge) onto the RC feed too — otherwise only
+  //  the Shift-click one-shot would ever opt in. Mirroring (and clearing) the
+  //  flag here, before pinDefaultReleaseFeed reads it, also lets a UI switch
+  //  back to 'stable' take effect without a process restart.
+  syncIncludePrereleaseToPersistedChannel()
   // Why: autoUpdater.checkForUpdates() is async and 'checking-for-update'
   // arrives on a later tick, so a second focus/resume event can slip in before
   // currentStatus flips to 'checking'. Track the launch in memory to dedupe
@@ -1171,6 +1181,36 @@ function enableIncludePrerelease(): void {
   includePrereleaseActive = true
 }
 
+function disableIncludePrerelease(): void {
+  if (!includePrereleaseActive) {
+    return
+  }
+  // Why: once the persisted channel flips back to `stable` (or was already
+  //  stable), a session that had previously opted into RC — via an earlier
+  //  Shift-click or an earlier Pre-Release channel choice — must drop the
+  //  RC flags so the next pinDefaultReleaseFeed fetches stable tags again.
+  getAutoUpdater().allowPrerelease = false
+  includePrereleaseActive = false
+}
+
+/** True when this check should consult the RC feed — either the user
+ *  Shift-clicked this menu invocation (`perClick === true`) or the persisted
+ *  Settings > Updates channel is `prerelease`. */
+function shouldIncludePrerelease(perClick?: boolean): boolean {
+  return perClick === true || _getReleaseChannel?.() === 'prerelease'
+}
+
+/** Mirror the persisted channel onto the auto-updater's RC flags. Used by
+ *  every background check so a UI change Stable ↔ Pre-Release takes effect
+ *  on the very next check instead of waiting for a process restart. */
+function syncIncludePrereleaseToPersistedChannel(): void {
+  if (shouldIncludePrerelease(false)) {
+    enableIncludePrerelease()
+  } else {
+    disableIncludePrerelease()
+  }
+}
+
 /** Menu-triggered check — delegates feedback to renderer toasts via userInitiated flag */
 export function checkForUpdatesFromMenu(options?: UpdateCheckOptions): void {
   if (!app.isPackaged || is.dev) {
@@ -1180,6 +1220,9 @@ export function checkForUpdatesFromMenu(options?: UpdateCheckOptions): void {
 
   const checkVariant = getUpdateCheckVariant(options)
   if (checkVariant === 'prerelease') {
+    // Why: an explicit Shift-click wins for this single invocation. The
+    // persisted channel never disables below; only the absence of a Shift
+    // click (and a non-prerelease channel) clears an RC flag set earlier.
     clearPrereleaseFallbackContext()
     enableIncludePrerelease()
   } else if (checkVariant === 'perf') {
@@ -1187,6 +1230,8 @@ export function checkForUpdatesFromMenu(options?: UpdateCheckOptions): void {
     // Why: perf checks need prerelease manifests for this check, but must not
     // opt future default/background checks into the RC channel.
     enablePrereleaseManifestChecks()
+  } else {
+    syncIncludePrereleaseToPersistedChannel()
   }
 
   const checkAlreadyInFlight = backgroundCheckLaunchPending || currentStatus.state === 'checking'
@@ -1352,6 +1397,9 @@ export function setupAutoUpdater(
     getDismissedUpdateNudgeId?: () => string | null
     setPendingUpdateNudgeId?: (id: string | null) => void
     setDismissedUpdateNudgeId?: (id: string | null) => void
+    /** Reads the persisted UI channel selection so background and menu update
+     *  checks can opt into release candidates without a hidden Shift-click. */
+    getReleaseChannel?: () => 'stable' | 'prerelease' | null
   }
 ): void {
   mainWindowRef = mainWindow
@@ -1362,6 +1410,7 @@ export function setupAutoUpdater(
   _getDismissedUpdateNudgeId = opts?.getDismissedUpdateNudgeId ?? null
   _setPendingUpdateNudgeId = opts?.setPendingUpdateNudgeId ?? null
   _setDismissedUpdateNudgeId = opts?.setDismissedUpdateNudgeId ?? null
+  _getReleaseChannel = opts?.getReleaseChannel ?? null
 
   if (!app.isPackaged && !is.dev) {
     return
