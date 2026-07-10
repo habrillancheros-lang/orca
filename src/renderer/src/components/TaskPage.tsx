@@ -303,8 +303,10 @@ import {
   jiraListCreateFields,
   jiraListIssueTypes,
   jiraListProjects,
-  jiraListPriorities
+  jiraListPriorities,
+  jiraGetProjectStatuses
 } from '@/runtime/runtime-jira-client'
+import { sortJiraIssues, getJiraIssueSections } from './jira-issue-sorter'
 import {
   normalizeVisibleTaskProviders,
   restoreAvailableDefaultTaskProvider,
@@ -4544,6 +4546,7 @@ export default function TaskPage(): React.JSX.Element {
   const [activeJiraPreset, setActiveJiraPreset] = useState<JiraPresetId>('assigned')
   const [jiraRefreshNonce, setJiraRefreshNonce] = useState(0)
   const [collapsedJiraGroups, setCollapsedJiraGroups] = useState<Set<string>>(new Set())
+  const [jiraProjectStatuses, setJiraProjectStatuses] = useState<Record<string, string[]>>({})
   const [jiraOrderBy, setJiraOrderBy] = useState<
     'key' | 'title' | 'status' | 'priority' | 'assignee' | 'updated'
   >('updated')
@@ -4555,15 +4558,26 @@ export default function TaskPage(): React.JSX.Element {
       setJiraPriorities([])
       return
     }
+    let cancelled = false
+    setJiraPriorities([])
     const siteId =
       jiraTaskSourceContext?.providerIdentity?.provider === 'jira'
         ? jiraTaskSourceContext.providerIdentity.siteId
         : undefined
-    jiraListPriorities(jiraTaskSourceContext ?? settings, siteId)
+    void jiraListPriorities(jiraTaskSourceContext ?? settings, siteId)
       .then((p) => {
-        setJiraPriorities(p)
+        if (!cancelled) {
+          setJiraPriorities(p)
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) {
+          setJiraPriorities([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
   }, [jiraConnected, jiraTaskSourceContext, settings])
 
   const handleJiraSort = useCallback(
@@ -5549,97 +5563,49 @@ export default function TaskPage(): React.JSX.Element {
     [jiraIssues, jiraCacheSnapshot.issueCache, jiraCacheSnapshot.searchCache, jiraTaskSourceContext]
   )
 
-  const getJiraPriorityWeight = useCallback(
-    (priorityName?: string, priorityId?: string): number => {
-      if (!priorityName) {
-        return 99
-      }
-      if (jiraPriorities.length > 0) {
-        const idx = jiraPriorities.findIndex(
-          (p) => p.id === priorityId || p.name.toLowerCase() === priorityName.toLowerCase()
-        )
-        if (idx !== -1) {
-          return idx
-        }
-      }
-      const nameKey = priorityName.toLowerCase()
-      const JIRA_PRIORITY_ORDER: Record<string, number> = {
-        blocker: 1,
-        highest: 1,
-        critical: 1,
-        high: 2,
-        major: 2,
-        medium: 3,
-        normal: 3,
-        low: 4,
-        minor: 4,
-        lowest: 5,
-        trivial: 5
-      }
-      if (nameKey in JIRA_PRIORITY_ORDER) {
-        return JIRA_PRIORITY_ORDER[nameKey]
-      }
-      if (priorityId) {
-        const parsed = Number.parseInt(priorityId, 10)
-        if (!Number.isNaN(parsed)) {
-          return parsed
-        }
-      }
-      return 3
-    },
-    [jiraPriorities]
-  )
-
   const sortedJiraIssues = useMemo(() => {
-    return [...displayedJiraIssues].sort((a, b) => {
-      let comparison = 0
-      if (jiraOrderBy === 'key') {
-        comparison = a.key.localeCompare(b.key, undefined, { numeric: true })
-      } else if (jiraOrderBy === 'title') {
-        comparison = a.title.localeCompare(b.title)
-      } else if (jiraOrderBy === 'status') {
-        comparison = 0
-      } else if (jiraOrderBy === 'priority') {
-        const weightA = getJiraPriorityWeight(a.priority?.name, a.priority?.id)
-        const weightB = getJiraPriorityWeight(b.priority?.name, b.priority?.id)
-        comparison = weightB - weightA
-      } else if (jiraOrderBy === 'assignee') {
-        const userA = a.assignee?.displayName ?? ''
-        const userB = b.assignee?.displayName ?? ''
-        comparison = userA.localeCompare(userB)
-      } else if (jiraOrderBy === 'updated') {
-        comparison = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()
+    return sortJiraIssues(displayedJiraIssues, jiraOrderBy, jiraOrderDirection, jiraPriorities)
+  }, [displayedJiraIssues, jiraOrderBy, jiraOrderDirection, jiraPriorities])
+
+  useEffect(() => {
+    if (!jiraConnected || displayedJiraIssues.length === 0) {
+      return
+    }
+
+    const uniqueProjects = Array.from(
+      new Set(displayedJiraIssues.map((issue) => issue.project.key).filter(Boolean))
+    )
+
+    let cancelled = false
+
+    for (const projectKey of uniqueProjects) {
+      if (jiraProjectStatuses[projectKey]) {
+        continue
       }
-      return jiraOrderDirection === 'asc' ? comparison : -comparison
-    })
-  }, [displayedJiraIssues, jiraOrderBy, jiraOrderDirection, getJiraPriorityWeight])
+      const issue = displayedJiraIssues.find((i) => i.project.key === projectKey)
+      const siteId = issue?.siteId ?? null
+
+      void jiraGetProjectStatuses(jiraTaskSourceContext ?? settings, projectKey, siteId)
+        .then((statuses) => {
+          if (!cancelled && statuses && statuses.length > 0) {
+            setJiraProjectStatuses((prev) => ({
+              ...prev,
+              [projectKey]: statuses
+            }))
+          }
+        })
+        .catch((err) => {
+          console.warn(`[jira] Failed to load statuses for project ${projectKey}:`, err)
+        })
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [displayedJiraIssues, jiraConnected, jiraTaskSourceContext, settings, jiraProjectStatuses])
 
   const jiraIssueSections = useMemo(() => {
-    const sections: { key: string; label: string; issues: JiraIssue[] }[] = []
-    const sectionsMap = new Map<string, JiraIssue[]>()
-
-    for (const issue of sortedJiraIssues) {
-      const statusName = issue.status.name
-      if (!sectionsMap.has(statusName)) {
-        sectionsMap.set(statusName, [])
-      }
-      sectionsMap.get(statusName)!.push(issue)
-    }
-
-    sectionsMap.forEach((issues, statusName) => {
-      sections.push({
-        key: statusName,
-        label: statusName,
-        issues
-      })
-    })
-
-    sections.sort((a, b) => a.label.localeCompare(b.label))
-
-    if (jiraOrderBy === 'status' && jiraOrderDirection === 'desc') {
-      sections.reverse()
-    }
-    return sections
+    return getJiraIssueSections(sortedJiraIssues, jiraOrderBy, jiraOrderDirection)
   }, [sortedJiraIssues, jiraOrderBy, jiraOrderDirection])
 
   // New Linear project dialog state
@@ -9977,7 +9943,7 @@ export default function TaskPage(): React.JSX.Element {
                   </div>
                 </div>
 
-                <div className="grid h-8 flex-none grid-cols-[90px_minmax(0,1fr)_128px_92px_80px] items-center gap-3 border-b border-border/50 bg-muted/25 px-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground max-md:!hidden lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]">
+                <div className="grid h-8 flex-none grid-cols-[90px_minmax(0,1fr)_128px_92px_80px_64px] items-center gap-3 border-b border-border/50 bg-muted/25 px-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground max-md:!hidden lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]">
                   {(
                     [
                       { id: 'key', label: translate('auto.components.TaskPage.37e7ee311e', 'Key') },
@@ -10013,7 +9979,7 @@ export default function TaskPage(): React.JSX.Element {
                       type="button"
                       onClick={() => handleJiraSort(col.id)}
                       className={cn(
-                        'flex items-center gap-1 hover:text-foreground text-left focus:outline-none uppercase font-semibold text-[11px] tracking-[0.08em] select-none',
+                        'flex items-center gap-1 rounded-sm text-left uppercase font-semibold text-[11px] tracking-[0.08em] select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                         col.className
                       )}
                     >
@@ -10087,6 +10053,7 @@ export default function TaskPage(): React.JSX.Element {
                           key={`section:${section.key}`}
                           role="button"
                           tabIndex={0}
+                          aria-expanded={!isCollapsed}
                           onClick={() => toggleJiraGroup(section.key)}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) {
@@ -10100,9 +10067,9 @@ export default function TaskPage(): React.JSX.Element {
                           className="flex h-9 cursor-pointer select-none items-center gap-2 bg-muted/35 px-3 hover:bg-accent/40 focus-visible:bg-accent/40 focus-visible:outline-none transition-colors"
                         >
                           {isCollapsed ? (
-                            <ChevronUp className="size-3 shrink-0 text-muted-foreground" />
-                          ) : (
                             <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronUp className="size-3 shrink-0 text-muted-foreground" />
                           )}
                           <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
                             {section.label}
@@ -10138,7 +10105,7 @@ export default function TaskPage(): React.JSX.Element {
                                     }
                                   }}
                                   className={cn(
-                                    'group/row grid min-h-12 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[90px_minmax(0,1fr)_128px_92px_80px] lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]',
+                                    'group/row grid min-h-12 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[90px_minmax(0,1fr)_128px_92px_80px_64px] lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]',
                                     selected && 'bg-accent'
                                   )}
                                 >
