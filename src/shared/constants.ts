@@ -243,6 +243,7 @@ export function getDefaultSettings(homedir: string): GlobalSettings {
     // box. Other platforms ignore this field because the UI never exposes it,
     // and Ctrl+right-click still opens the context menu when paste is enabled.
     terminalRightClickToPaste: true,
+    terminalDefaultShellPath: null,
     terminalWindowsShell: 'powershell.exe',
     terminalWindowsWslDistro: null,
     localAccountRuntime: 'host',

@@ -1727,6 +1727,9 @@ const api = {
     set: (args: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke('settings:set', args),
 
+    validateTerminalDefaultShellPath: (value: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('settings:validateTerminalDefaultShellPath', value),
+
     listFonts: (): Promise<string[]> => ipcRenderer.invoke('settings:listFonts'),
 
     previewGhosttyImport: (): Promise<GhosttyImportPreview> =>
