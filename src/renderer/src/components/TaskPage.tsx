@@ -9,10 +9,13 @@ import {
   AlertCircle,
   ArrowDownUp,
   ArrowRight,
+  ArrowUp,
+  ArrowDown,
   Ban,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   ChevronLeft,
   ChevronRight,
   CircleDot,
@@ -277,6 +280,7 @@ import type {
   JiraIssue,
   JiraIssueType,
   JiraProject,
+  JiraPriority,
   LinearIssue,
   LinearProjectDetail,
   LinearProjectSummary,
@@ -316,8 +320,11 @@ import {
   jiraGetIssue,
   jiraListCreateFields,
   jiraListIssueTypes,
-  jiraListProjects
+  jiraListProjects,
+  jiraListPriorities,
+  jiraGetProjectStatuses
 } from '@/runtime/runtime-jira-client'
+import { sortJiraIssues, getJiraIssueSections } from './jira-issue-sorter'
 import {
   normalizeVisibleTaskProviders,
   restoreAvailableDefaultTaskProvider,
@@ -4575,6 +4582,64 @@ export default function TaskPage(): React.JSX.Element {
   const [appliedJiraSearch, setAppliedJiraSearch] = useState('')
   const [activeJiraPreset, setActiveJiraPreset] = useState<JiraPresetId>('assigned')
   const [jiraRefreshNonce, setJiraRefreshNonce] = useState(0)
+  const [collapsedJiraGroups, setCollapsedJiraGroups] = useState<Set<string>>(new Set())
+  const [jiraProjectStatuses, setJiraProjectStatuses] = useState<Record<string, string[]>>({})
+  const [jiraOrderBy, setJiraOrderBy] = useState<
+    'key' | 'title' | 'status' | 'priority' | 'assignee' | 'updated'
+  >('updated')
+  const [jiraOrderDirection, setJiraOrderDirection] = useState<'asc' | 'desc'>('desc')
+  const [jiraPriorities, setJiraPriorities] = useState<JiraPriority[]>([])
+
+  useEffect(() => {
+    if (!jiraConnected) {
+      setJiraPriorities([])
+      return
+    }
+    let cancelled = false
+    setJiraPriorities([])
+    const siteId =
+      jiraTaskSourceContext?.providerIdentity?.provider === 'jira'
+        ? jiraTaskSourceContext.providerIdentity.siteId
+        : undefined
+    void jiraListPriorities(jiraTaskSourceContext ?? settings, siteId)
+      .then((p) => {
+        if (!cancelled) {
+          setJiraPriorities(p)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setJiraPriorities([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [jiraConnected, jiraTaskSourceContext, settings])
+
+  const handleJiraSort = useCallback(
+    (column: 'key' | 'title' | 'status' | 'priority' | 'assignee' | 'updated') => {
+      if (jiraOrderBy === column) {
+        setJiraOrderDirection((prevDir) => (prevDir === 'asc' ? 'desc' : 'asc'))
+      } else {
+        setJiraOrderBy(column)
+        setJiraOrderDirection(column === 'updated' || column === 'status' ? 'desc' : 'asc')
+      }
+    },
+    [jiraOrderBy]
+  )
+
+  const toggleJiraGroup = useCallback((groupKey: string) => {
+    setCollapsedJiraGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(groupKey)) {
+        next.delete(groupKey)
+      } else {
+        next.add(groupKey)
+      }
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     if (taskResumeAppliedRef.current || !persistedUIReady || !settings) {
@@ -5595,6 +5660,51 @@ export default function TaskPage(): React.JSX.Element {
       ),
     [jiraIssues, jiraCacheSnapshot.issueCache, jiraCacheSnapshot.searchCache, jiraTaskSourceContext]
   )
+
+  const sortedJiraIssues = useMemo(() => {
+    return sortJiraIssues(displayedJiraIssues, jiraOrderBy, jiraOrderDirection, jiraPriorities)
+  }, [displayedJiraIssues, jiraOrderBy, jiraOrderDirection, jiraPriorities])
+
+  useEffect(() => {
+    if (!jiraConnected || displayedJiraIssues.length === 0) {
+      return
+    }
+
+    const uniqueProjects = Array.from(
+      new Set(displayedJiraIssues.map((issue) => issue.project.key).filter(Boolean))
+    )
+
+    let cancelled = false
+
+    for (const projectKey of uniqueProjects) {
+      if (jiraProjectStatuses[projectKey]) {
+        continue
+      }
+      const issue = displayedJiraIssues.find((i) => i.project.key === projectKey)
+      const siteId = issue?.siteId ?? null
+
+      void jiraGetProjectStatuses(jiraTaskSourceContext ?? settings, projectKey, siteId)
+        .then((statuses) => {
+          if (!cancelled && statuses && statuses.length > 0) {
+            setJiraProjectStatuses((prev) => ({
+              ...prev,
+              [projectKey]: statuses
+            }))
+          }
+        })
+        .catch((err) => {
+          console.warn(`[jira] Failed to load statuses for project ${projectKey}:`, err)
+        })
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [displayedJiraIssues, jiraConnected, jiraTaskSourceContext, settings, jiraProjectStatuses])
+
+  const jiraIssueSections = useMemo(() => {
+    return getJiraIssueSections(sortedJiraIssues, jiraOrderBy, jiraOrderDirection)
+  }, [sortedJiraIssues, jiraOrderBy, jiraOrderDirection])
 
   // New Linear project dialog state
   const [newLinearProjectOpen, setNewLinearProjectOpen] = useState(false)
@@ -9964,15 +10074,55 @@ export default function TaskPage(): React.JSX.Element {
                   </div>
                 </div>
 
-                <div className="grid h-8 flex-none grid-cols-[90px_minmax(0,1fr)_128px_92px_80px] items-center gap-3 border-b border-border/50 bg-muted/25 px-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground max-md:!hidden lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]">
-                  <span>{translate('auto.components.TaskPage.37e7ee311e', 'Key')}</span>
-                  <span>{translate('auto.components.TaskPage.b1eaa18ace', 'Issue')}</span>
-                  <span>{translate('auto.components.TaskPage.154b0fa623', 'Status')}</span>
-                  <span>{translate('auto.components.TaskPage.c8d5bec5f7', 'Priority')}</span>
-                  <span className="block max-lg:!hidden">
-                    {translate('auto.components.TaskPage.d2a876ca53', 'Assignee')}
-                  </span>
-                  <span>{translate('auto.components.TaskPage.f362667d55', 'Updated')}</span>
+                <div className="grid h-8 flex-none grid-cols-[90px_minmax(0,1fr)_128px_92px_80px_64px] items-center gap-3 border-b border-border/50 bg-muted/25 px-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground max-md:!hidden lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]">
+                  {(
+                    [
+                      { id: 'key', label: translate('auto.components.TaskPage.37e7ee311e', 'Key') },
+                      {
+                        id: 'title',
+                        label: translate('auto.components.TaskPage.b1eaa18ace', 'Issue')
+                      },
+                      {
+                        id: 'status',
+                        label: translate('auto.components.TaskPage.154b0fa623', 'Status')
+                      },
+                      {
+                        id: 'priority',
+                        label: translate('auto.components.TaskPage.c8d5bec5f7', 'Priority')
+                      },
+                      {
+                        id: 'assignee',
+                        label: translate('auto.components.TaskPage.d2a876ca53', 'Assignee'),
+                        className: 'block max-lg:!hidden'
+                      },
+                      {
+                        id: 'updated',
+                        label: translate('auto.components.TaskPage.f362667d55', 'Updated')
+                      }
+                    ] as {
+                      id: 'key' | 'title' | 'status' | 'priority' | 'assignee' | 'updated'
+                      label: string
+                      className?: string
+                    }[]
+                  ).map((col) => (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={() => handleJiraSort(col.id)}
+                      className={cn(
+                        'flex items-center gap-1 rounded-sm text-left uppercase font-semibold text-[11px] tracking-[0.08em] select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                        col.className
+                      )}
+                    >
+                      {col.label}
+                      {jiraOrderBy === col.id &&
+                        (jiraOrderDirection === 'asc' ? (
+                          <ArrowUp className="size-3" />
+                        ) : (
+                          <ArrowDown className="size-3" />
+                        ))}
+                    </button>
+                  ))}
                   <span />
                 </div>
 
@@ -10027,182 +10177,233 @@ export default function TaskPage(): React.JSX.Element {
                   ) : null}
 
                   <div className="divide-y divide-border/50">
-                    {displayedJiraIssues.map((issue) => {
-                      const selected = issue.key === selectedJiraIssueKey
-                      const labels = issue.labels.slice(0, 3)
-                      const contextLabel =
-                        selectedJiraSiteId === 'all' && issue.siteName
-                          ? `${issue.siteName} / ${issue.project.key}`
-                          : issue.project.key
-                      return (
+                    {jiraIssueSections.flatMap((section) => {
+                      const isCollapsed = collapsedJiraGroups.has(section.key)
+                      return [
                         <div
-                          key={`${issue.siteId ?? 'site'}:${issue.key}`}
+                          key={`section:${section.key}`}
                           role="button"
                           tabIndex={0}
-                          aria-current={selected ? 'true' : undefined}
-                          data-current={selected ? 'true' : undefined}
-                          onClick={() => openJiraDetailPage(issue)}
+                          aria-expanded={!isCollapsed}
+                          onClick={() => toggleJiraGroup(section.key)}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) {
                               return
                             }
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault()
-                              openJiraDetailPage(issue)
+                              toggleJiraGroup(section.key)
                             }
                           }}
-                          className={cn(
-                            'group/row grid min-h-12 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[90px_minmax(0,1fr)_128px_92px_80px] lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]',
-                            selected && 'bg-accent'
-                          )}
+                          className="flex h-9 cursor-pointer select-none items-center gap-2 bg-muted/35 px-3 hover:bg-accent/40 focus-visible:bg-accent/40 focus-visible:outline-none transition-colors"
                         >
-                          <span className="block truncate font-mono text-[12px] text-muted-foreground max-md:!hidden">
-                            {issue.key}
+                          {isCollapsed ? (
+                            <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronUp className="size-3 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                            {section.label}
                           </span>
-
-                          <div className="min-w-0">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="shrink-0 font-mono text-[11px] text-muted-foreground md:hidden">
-                                {issue.key}
-                              </span>
-                              <h3 className="min-w-0 truncate text-[13px] font-medium text-foreground">
-                                {issue.title}
-                              </h3>
-                            </div>
-                            <div className="mt-1 flex min-w-0 items-center gap-1.5 md:!hidden">
-                              <span
-                                className={cn(
-                                  'inline-flex min-w-0 items-center rounded-full border px-1.5 py-0.5 text-[11px] font-medium',
-                                  getJiraStatusTone(issue.status.categoryKey)
-                                )}
-                              >
-                                <span className="truncate">{issue.status.name}</span>
-                              </span>
-                              <span className="shrink-0 text-[11px] text-muted-foreground">
-                                {issue.priority?.name ??
-                                  translate('auto.components.TaskPage.713179dfdc', 'No priority')}
-                              </span>
-                              <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-                                {issue.assignee?.displayName ??
-                                  translate('auto.components.TaskPage.42a9160321', 'Unassigned')}
-                              </span>
-                            </div>
-                            <div className="mt-1 flex min-w-0 items-center gap-1 max-lg:!hidden">
-                              <span className="max-w-[160px] truncate text-[10px] text-muted-foreground xl:!hidden">
-                                {contextLabel}
-                              </span>
-                              {labels.map((label) => (
-                                <span
-                                  key={label}
-                                  className="max-w-[140px] truncate rounded-full border border-border/50 bg-muted/35 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                                >
-                                  {label}
-                                </span>
-                              ))}
-                              {issue.labels.length > labels.length ? (
-                                <span className="text-[10px] text-muted-foreground">
-                                  +{issue.labels.length - labels.length}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="flex min-w-0 max-md:!hidden">
-                            <span
-                              className={cn(
-                                'inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-medium',
-                                getJiraStatusTone(issue.status.categoryKey)
-                              )}
-                            >
-                              <span className="truncate">{issue.status.name}</span>
-                            </span>
-                          </div>
-
-                          <span className="block truncate text-[12px] text-muted-foreground max-md:!hidden">
-                            {issue.priority?.name ??
-                              translate('auto.components.TaskPage.713179dfdc', 'No priority')}
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {section.issues.length}
                           </span>
-
-                          <div className="flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground max-lg:!hidden">
-                            {issue.assignee?.avatarUrl ? (
-                              <img
-                                src={issue.assignee.avatarUrl}
-                                alt={issue.assignee.displayName}
-                                className="size-5 shrink-0 rounded-full"
-                              />
-                            ) : (
-                              <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border/50 bg-muted/40 text-[10px]">
-                                {issue.assignee?.displayName?.slice(0, 1) ?? '-'}
-                              </span>
-                            )}
-                            <span className="truncate">
-                              {issue.assignee?.displayName ??
-                                translate('auto.components.TaskPage.42a9160321', 'Unassigned')}
-                            </span>
-                          </div>
-
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <div className="block min-w-0 truncate text-[12px] text-muted-foreground max-md:!hidden">
-                                {formatRelativeTime(issue.updatedAt)}
-                              </div>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" sideOffset={6}>
-                              {new Date(issue.updatedAt).toLocaleString()}
-                            </TooltipContent>
-                          </Tooltip>
-
-                          <div className="flex shrink-0 items-center justify-end gap-1 md:opacity-0 md:transition-opacity md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100">
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    handleUseJiraItem(issue)
+                        </div>,
+                        ...(isCollapsed
+                          ? []
+                          : section.issues.map((issue) => {
+                              const selected = issue.key === selectedJiraIssueKey
+                              const labels = issue.labels.slice(0, 3)
+                              const contextLabel =
+                                selectedJiraSiteId === 'all' && issue.siteName
+                                  ? `${issue.siteName} / ${issue.project.key}`
+                                  : issue.project.key
+                              return (
+                                <div
+                                  key={`${issue.siteId ?? 'site'}:${issue.key}`}
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-current={selected ? 'true' : undefined}
+                                  data-current={selected ? 'true' : undefined}
+                                  onClick={() => openJiraDetailPage(issue)}
+                                  onKeyDown={(e) => {
+                                    if (e.target !== e.currentTarget) {
+                                      return
+                                    }
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault()
+                                      openJiraDetailPage(issue)
+                                    }
                                   }}
-                                  aria-label={translate(
-                                    'auto.components.TaskPage.ff90d0abc7',
-                                    'Start workspace from {{value0}}',
-                                    { value0: issue.key }
+                                  className={cn(
+                                    'group/row grid min-h-12 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:grid-cols-[90px_minmax(0,1fr)_128px_92px_80px_64px] lg:grid-cols-[96px_minmax(0,1.25fr)_132px_120px_136px_96px_64px] xl:grid-cols-[104px_minmax(0,1.45fr)_144px_132px_160px_128px_72px]',
+                                    selected && 'bg-accent'
                                   )}
                                 >
-                                  <ArrowRight className="size-3.5" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom" sideOffset={6}>
-                                {translate(
-                                  'auto.components.TaskPage.9497f2787c',
-                                  'Start workspace'
-                                )}
-                              </TooltipContent>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    window.api.shell.openUrl(issue.url)
-                                  }}
-                                  aria-label={translate(
-                                    'auto.components.TaskPage.4ac8ff2275',
-                                    'Open {{value0}} in Jira',
-                                    { value0: issue.key }
-                                  )}
-                                >
-                                  <ExternalLink className="size-3.5" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom" sideOffset={6}>
-                                {translate('auto.components.TaskPage.eee68073b2', 'Open in Jira')}
-                              </TooltipContent>
-                            </Tooltip>
-                          </div>
-                        </div>
-                      )
+                                  <span className="block truncate font-mono text-[12px] text-muted-foreground max-md:!hidden">
+                                    {issue.key}
+                                  </span>
+
+                                  <div className="min-w-0">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground md:hidden">
+                                        {issue.key}
+                                      </span>
+                                      <h3 className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                                        {issue.title}
+                                      </h3>
+                                    </div>
+                                    <div className="mt-1 flex min-w-0 items-center gap-1.5 md:!hidden">
+                                      <span
+                                        className={cn(
+                                          'inline-flex min-w-0 items-center rounded-full border px-1.5 py-0.5 text-[11px] font-medium',
+                                          getJiraStatusTone(issue.status.categoryKey)
+                                        )}
+                                      >
+                                        <span className="truncate">{issue.status.name}</span>
+                                      </span>
+                                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                                        {issue.priority?.name ??
+                                          translate(
+                                            'auto.components.TaskPage.713179dfdc',
+                                            'No priority'
+                                          )}
+                                      </span>
+                                      <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                                        {issue.assignee?.displayName ??
+                                          translate(
+                                            'auto.components.TaskPage.42a9160321',
+                                            'Unassigned'
+                                          )}
+                                      </span>
+                                    </div>
+                                    <div className="mt-1 flex min-w-0 items-center gap-1 max-lg:!hidden">
+                                      <span className="max-w-[160px] truncate text-[10px] text-muted-foreground xl:!hidden">
+                                        {contextLabel}
+                                      </span>
+                                      {labels.map((label) => (
+                                        <span
+                                          key={label}
+                                          className="max-w-[140px] truncate rounded-full border border-border/50 bg-muted/35 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                        >
+                                          {label}
+                                        </span>
+                                      ))}
+                                      {issue.labels.length > labels.length ? (
+                                        <span className="text-[10px] text-muted-foreground">
+                                          +{issue.labels.length - labels.length}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex min-w-0 max-md:!hidden">
+                                    <span
+                                      className={cn(
+                                        'inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[11px] font-medium',
+                                        getJiraStatusTone(issue.status.categoryKey)
+                                      )}
+                                    >
+                                      <span className="truncate">{issue.status.name}</span>
+                                    </span>
+                                  </div>
+
+                                  <span className="block truncate text-[12px] text-muted-foreground max-md:!hidden">
+                                    {issue.priority?.name ??
+                                      translate(
+                                        'auto.components.TaskPage.713179dfdc',
+                                        'No priority'
+                                      )}
+                                  </span>
+
+                                  <div className="flex min-w-0 items-center gap-2 text-[12px] text-muted-foreground max-lg:!hidden">
+                                    {issue.assignee?.avatarUrl ? (
+                                      <img
+                                        src={issue.assignee.avatarUrl}
+                                        alt={issue.assignee.displayName}
+                                        className="size-5 shrink-0 rounded-full"
+                                      />
+                                    ) : (
+                                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border/50 bg-muted/40 text-[10px]">
+                                        {issue.assignee?.displayName?.slice(0, 1) ?? '-'}
+                                      </span>
+                                    )}
+                                    <span className="truncate">
+                                      {issue.assignee?.displayName ??
+                                        translate(
+                                          'auto.components.TaskPage.42a9160321',
+                                          'Unassigned'
+                                        )}
+                                    </span>
+                                  </div>
+
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <div className="block min-w-0 truncate text-[12px] text-muted-foreground max-md:!hidden">
+                                        {formatRelativeTime(issue.updatedAt)}
+                                      </div>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="bottom" sideOffset={6}>
+                                      {new Date(issue.updatedAt).toLocaleString()}
+                                    </TooltipContent>
+                                  </Tooltip>
+
+                                  <div className="flex shrink-0 items-center justify-end gap-1 md:opacity-0 md:transition-opacity md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100">
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          variant="ghost"
+                                          size="icon-xs"
+                                          onClick={(event) => {
+                                            event.stopPropagation()
+                                            handleUseJiraItem(issue)
+                                          }}
+                                          aria-label={translate(
+                                            'auto.components.TaskPage.ff90d0abc7',
+                                            'Start workspace from {{value0}}',
+                                            { value0: issue.key }
+                                          )}
+                                        >
+                                          <ArrowRight className="size-3.5" />
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="bottom" sideOffset={6}>
+                                        {translate(
+                                          'auto.components.TaskPage.9497f2787c',
+                                          'Start workspace'
+                                        )}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          variant="ghost"
+                                          size="icon-xs"
+                                          onClick={(event) => {
+                                            event.stopPropagation()
+                                            window.api.shell.openUrl(issue.url)
+                                          }}
+                                          aria-label={translate(
+                                            'auto.components.TaskPage.4ac8ff2275',
+                                            'Open {{value0}} in Jira',
+                                            { value0: issue.key }
+                                          )}
+                                        >
+                                          <ExternalLink className="size-3.5" />
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="bottom" sideOffset={6}>
+                                        {translate(
+                                          'auto.components.TaskPage.eee68073b2',
+                                          'Open in Jira'
+                                        )}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </div>
+                                </div>
+                              )
+                            }))
+                      ]
                     })}
                   </div>
                 </div>
