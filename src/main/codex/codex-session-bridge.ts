@@ -1,14 +1,4 @@
-import {
-  existsSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  symlinkSync
-} from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { getOrcaManagedCodexHomePath, getSystemCodexHomePath } from './codex-home-paths'
 import {
@@ -16,16 +6,20 @@ import {
   listCodexSessionJsonlFilesIncrementally
 } from './codex-session-file-listing'
 import type { CodexSessionBridgeIncrementalOptions } from './codex-session-file-listing'
+import {
+  clearLegacyCopiedSessionMarker,
+  fileStatsMatchMarker,
+  readLegacyCopiedSessionMarker,
+  writeLegacyCopiedSessionMarker
+} from './codex-session-copy-markers'
+import {
+  migrateLegacyCopiedSessionBridge,
+  refreshCopiedSessionBridgeIfSourceGrew,
+  tryCopySystemCodexSessionFile,
+  tryHardlinkSystemCodexSessionFile
+} from './codex-session-bridge-link'
 
 export type { CodexSessionBridgeIncrementalOptions } from './codex-session-file-listing'
-
-type LegacyCopiedSessionMarker = {
-  sourcePath: string
-  sourceSize: number
-  sourceMtimeMs: number
-  targetSize: number
-  targetMtimeMs: number
-}
 
 export type LegacyCopiedCodexSessionBridgeScanPreference = {
   sourcePath: string
@@ -139,63 +133,43 @@ function bridgeSystemCodexSessionFile(
     ) {
       return true
     }
-    migrateLegacyCopiedSessionBridge(systemSessionFilePath, managedSessionFilePath, relativePath)
-    return false
+    if (
+      migrateLegacyCopiedSessionBridge(systemSessionFilePath, managedSessionFilePath, relativePath)
+    ) {
+      return true
+    }
+    // Why: hardlink failure leaves a copy. When the system session appends,
+    // refresh the managed copy so Codex resume is not stuck on a truncated log.
+    return refreshCopiedSessionBridgeIfSourceGrew(
+      systemSessionFilePath,
+      managedSessionFilePath,
+      relativePath
+    )
   }
   mkdirSync(dirname(managedSessionFilePath), { recursive: true })
   return linkSystemCodexSessionFile(systemSessionFilePath, managedSessionFilePath, relativePath)
 }
 
 /**
- * Links a source session file and clears any stale copied-session marker.
+ * Links a source session file (hardlink preferred) or copy-syncs across volumes.
  */
 function linkSystemCodexSessionFile(
   sourcePath: string,
   targetPath: string,
   relativePath: string
 ): boolean {
-  const linked = tryLinkSystemCodexSessionFile(sourcePath, targetPath)
-  if (linked) {
-    clearLegacyCopiedSessionMarker(relativePath)
-  }
-  return linked
-}
-
-/**
- * Attempts to link a session file with hardlink first and symlink fallback.
- */
-function tryLinkSystemCodexSessionFile(sourcePath: string, targetPath: string): boolean {
   if (tryHardlinkSystemCodexSessionFile(sourcePath, targetPath)) {
+    clearLegacyCopiedSessionMarker(relativePath)
     return true
   }
-  try {
-    // Why fallback: hardlinks keep sessions visible to Codex resume, but can
-    // fail across volumes. A symlink is still better than a diverging copy.
-    symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'file' : undefined)
-    return true
-  } catch (error) {
-    console.warn('[codex-session-bridge] Failed to link system Codex session:', sourcePath, error)
-  }
-  return false
+  // Why: Codex resume ignores symlinks; cross-volume hardlink failure must
+  // copy so the managed home still has a resume-visible regular file.
+  return tryCopySystemCodexSessionFile(sourcePath, targetPath, relativePath)
 }
 
 /**
- * Attempts a hardlink so resume sees one physical JSONL session log.
- */
-function tryHardlinkSystemCodexSessionFile(sourcePath: string, targetPath: string): boolean {
-  try {
-    // Why: Codex resume ignores symlinked JSONL sessions, while a hardlink
-    // preserves one physical log without copy divergence.
-    linkSync(sourcePath, targetPath)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Replaces an older symlink bridge with a hardlink when the target still points
- * at the expected source session.
+ * Replaces an older symlink bridge with a hardlink (or copy) so Codex resume
+ * can see a regular file. Codex FS scans ignore symlinks.
  */
 function replaceSymlinkSessionBridgeWithHardlink(
   sourcePath: string,
@@ -217,13 +191,20 @@ function replaceSymlinkSessionBridgeWithHardlink(
     }
 
     replacementPath = `${targetPath}.orca-link-${process.pid}-${Date.now()}`
-    if (!tryHardlinkSystemCodexSessionFile(sourcePath, replacementPath)) {
-      return false
+    if (tryHardlinkSystemCodexSessionFile(sourcePath, replacementPath)) {
+      rmSync(targetPath, { force: true })
+      renameSync(replacementPath, targetPath)
+      clearLegacyCopiedSessionMarker(relativePath)
+      return true
     }
-    rmSync(targetPath, { force: true })
-    renameSync(replacementPath, targetPath)
-    clearLegacyCopiedSessionMarker(relativePath)
-    return true
+    if (tryCopySystemCodexSessionFile(sourcePath, replacementPath, relativePath)) {
+      rmSync(targetPath, { force: true })
+      renameSync(replacementPath, targetPath)
+      // Marker was written against the temp path; rewrite for the final target.
+      writeLegacyCopiedSessionMarker(relativePath, sourcePath, targetPath)
+      return true
+    }
+    return false
   } catch (error) {
     console.warn(
       '[codex-session-bridge] Failed to replace symlinked Codex session bridge:',
@@ -238,52 +219,10 @@ function replaceSymlinkSessionBridgeWithHardlink(
 }
 
 /**
- * Migrates a legacy copied bridge to a linked bridge when the copied file still
- * matches its marker.
- */
-function migrateLegacyCopiedSessionBridge(
-  sourcePath: string,
-  targetPath: string,
-  relativePath: string
-): void {
-  const marker = readLegacyCopiedSessionMarker(relativePath)
-  if (!marker || marker.sourcePath !== sourcePath) {
-    return
-  }
-  let replacementPath: string | null = null
-  try {
-    const targetStat = lstatSync(targetPath)
-    if (targetStat.isSymbolicLink()) {
-      clearLegacyCopiedSessionMarker(relativePath)
-      return
-    }
-    if (!fileStatsMatchMarker(targetStat, marker, 'target')) {
-      return
-    }
-    replacementPath = `${targetPath}.orca-link-${process.pid}-${Date.now()}`
-    if (!tryLinkSystemCodexSessionFile(sourcePath, replacementPath)) {
-      return
-    }
-    rmSync(targetPath, { force: true })
-    renameSync(replacementPath, targetPath)
-    clearLegacyCopiedSessionMarker(relativePath)
-  } catch (error) {
-    console.warn(
-      '[codex-session-bridge] Failed to migrate copied system Codex session:',
-      sourcePath,
-      error
-    )
-    if (replacementPath) {
-      rmSync(replacementPath, { force: true })
-    }
-  }
-}
-
-/**
  * Resolves how scanners should treat a legacy copied session bridge.
  *
  * The result keeps resume scans coherent until the copied bridge is migrated to
- * a hardlink or symlink.
+ * a hardlink.
  */
 export function getLegacyCopiedCodexSessionBridgeScanPreference(
   sessionFilePath: string
@@ -319,58 +258,4 @@ export function getLegacyCopiedCodexSessionBridgeScanPreference(
     preferManagedCopy: !targetMatchesMarker || sourceMatchesMarker,
     sourceSkipBytes: !targetMatchesMarker && !sourceMatchesMarker ? marker.sourceSize : null
   }
-}
-
-/**
- * Returns the marker path for a legacy copied session bridge.
- */
-function getLegacySessionCopyMarkerPath(relativePath: string): string {
-  return join(getOrcaManagedCodexHomePath(), '.orca-session-copies', `${relativePath}.json`)
-}
-
-/**
- * Reads and validates the marker for a legacy copied session bridge.
- */
-function readLegacyCopiedSessionMarker(relativePath: string): LegacyCopiedSessionMarker | null {
-  try {
-    const parsed: unknown = JSON.parse(
-      readFileSync(getLegacySessionCopyMarkerPath(relativePath), 'utf-8')
-    )
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return null
-    }
-    const marker = parsed as Record<string, unknown>
-    if (
-      typeof marker.sourcePath !== 'string' ||
-      typeof marker.sourceSize !== 'number' ||
-      typeof marker.sourceMtimeMs !== 'number' ||
-      typeof marker.targetSize !== 'number' ||
-      typeof marker.targetMtimeMs !== 'number'
-    ) {
-      return null
-    }
-    return marker as LegacyCopiedSessionMarker
-  } catch {
-    return null
-  }
-}
-
-/**
- * Checks whether source or target file stats still match a legacy bridge marker.
- */
-function fileStatsMatchMarker(
-  stat: { size: number; mtimeMs: number },
-  marker: LegacyCopiedSessionMarker,
-  kind: 'source' | 'target'
-): boolean {
-  const expectedSize = kind === 'source' ? marker.sourceSize : marker.targetSize
-  const expectedMtimeMs = kind === 'source' ? marker.sourceMtimeMs : marker.targetMtimeMs
-  return stat.size === expectedSize && stat.mtimeMs === expectedMtimeMs
-}
-
-/**
- * Removes the marker after a copied session bridge has been migrated or retired.
- */
-function clearLegacyCopiedSessionMarker(relativePath: string): void {
-  rmSync(getLegacySessionCopyMarkerPath(relativePath), { force: true })
 }

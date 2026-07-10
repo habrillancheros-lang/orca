@@ -4,6 +4,7 @@ differences and ensure account-scoped env handling stays identical. */
 import type {
   CodexRateLimitResetOutcome,
   ProviderRateLimits,
+  RateLimitBucket,
   RateLimitWindow
 } from '../../shared/rate-limit-types'
 import { spawn } from 'node:child_process'
@@ -29,6 +30,12 @@ import {
   createAuthFilesystemOperation,
   type SharedAuthFilesystemOperation
 } from './auth-filesystem-operation'
+import {
+  createTomlLineScanState,
+  getTomlTableHeader,
+  isTomlStructuralLine,
+  updateTomlLineScanState
+} from '../codex/config-toml-line-scan'
 
 const RPC_TIMEOUT_MS = 10_000
 const WSL_RPC_TIMEOUT_MS = 25_000
@@ -77,10 +84,17 @@ type RpcRateLimitsResult = {
   secondary?: RpcRateWindow
 }
 
+type RpcRateLimitSnapshot = RpcRateLimitsResult & {
+  limitId?: string
+  limitName?: string
+}
+
 // Why: the Codex app-server wraps rate limit data inside a `rateLimits` key.
 // The actual response shape is `{ rateLimits: { primary, secondary, ... } }`.
 type RpcRateLimitsResponse = {
-  rateLimits?: RpcRateLimitsResult
+  rateLimits?: RpcRateLimitSnapshot
+  // Why: multi-meter plans return several snapshots keyed by limit_id.
+  rateLimitsByLimitId?: Record<string, RpcRateLimitSnapshot | undefined> | null
   rateLimitResetCredits?: {
     availableCount?: number
     totalEarnedCount?: number
@@ -376,7 +390,8 @@ async function fetchBackendRateLimitResetCredits(
   }
   // Why: published Codex 0.140 can read windows through app-server but strips
   // reset-credit metadata that the backend already returns.
-  const response = await fetch('https://chatgpt.com/backend-api/wham/rate-limit-reset-credits', {
+  const baseUrl = await resolveCodexBackendBaseUrl(options?.codexHomePath)
+  const response = await fetch(buildCodexRateLimitResetCreditsUrl(baseUrl), {
     ...auth,
     signal
   })
@@ -435,18 +450,16 @@ export async function consumeCodexRateLimitResetCredit(options: {
   if (!auth) {
     throw new Error('Codex not signed in')
   }
-  const response = await fetch(
-    'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
-    {
-      method: 'POST',
-      headers: {
-        ...auth.headers,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ redeem_request_id: options.idempotencyKey }),
-      signal
-    }
-  )
+  const baseUrl = await resolveCodexBackendBaseUrl(options.codexHomePath)
+  const response = await fetch(buildCodexRateLimitResetCreditsConsumeUrl(baseUrl), {
+    method: 'POST',
+    headers: {
+      ...auth.headers,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ redeem_request_id: options.idempotencyKey }),
+    signal
+  })
   if (!response.ok) {
     throw new Error(`Codex reset failed: HTTP ${response.status}`)
   }
@@ -490,6 +503,219 @@ function mapRpcWindow(
     resetDescription
   }
 }
+
+function parseTopLevelTomlStringKey(config: string, key: string): string | null {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Why: quoted keys and values are valid TOML; bare-only matching misses them.
+  const keyPattern = new RegExp(
+    `^[ \\t]*(?:"${escapedKey}"|'${escapedKey}'|${escapedKey})[ \\t]*=[ \\t]*(?:"([^"]*)"|'([^']*)')`
+  )
+  // Why: multiline strings can contain `key = "..."` or `[` text; only match
+  // structural root lines via the shared TOML line scanner.
+  let scanState = createTomlLineScanState()
+  for (const line of config.split('\n')) {
+    if (isTomlStructuralLine(scanState)) {
+      if (getTomlTableHeader(line)) {
+        break
+      }
+      const match = keyPattern.exec(line)
+      if (match) {
+        return match[1] ?? match[2] ?? null
+      }
+    }
+    scanState = updateTomlLineScanState(scanState, line)
+  }
+  return null
+}
+
+const DEFAULT_CHATGPT_BACKEND_BASE_URL = 'https://chatgpt.com/backend-api'
+
+const OFFICIAL_CHATGPT_API_HOSTS = new Set([
+  'chatgpt.com',
+  'www.chatgpt.com',
+  'chat.openai.com',
+  'www.chat.openai.com'
+])
+
+function isOfficialChatGptApiHost(hostname: string): boolean {
+  return OFFICIAL_CHATGPT_API_HOSTS.has(hostname.toLowerCase())
+}
+
+function pathHasBackendApiSuffix(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  return normalized === '/backend-api' || normalized.endsWith('/backend-api')
+}
+
+// Why: Codex backend-client normalizes ChatGPT hostnames onto /backend-api so
+// WHAM paths resolve; custom bases use the /api/codex path style instead.
+export function normalizeCodexBackendBaseUrl(raw: string | null | undefined): string {
+  const trimmed = (raw?.trim() || DEFAULT_CHATGPT_BACKEND_BASE_URL).replace(/\/+$/, '')
+  try {
+    const url = new URL(trimmed)
+    if (isOfficialChatGptApiHost(url.hostname) && !pathHasBackendApiSuffix(url.pathname)) {
+      const path = url.pathname.replace(/\/+$/, '')
+      return `${url.origin}${path === '' || path === '/' ? '' : path}/backend-api`
+    }
+    return (
+      `${url.origin}${url.pathname.replace(/\/+$/, '') || ''}`.replace(/\/+$/, '') || url.origin
+    )
+  } catch {
+    return trimmed
+  }
+}
+
+// Why: only official ChatGPT hosts use the WHAM route; a custom base that
+// happens to contain "/backend-api" in the path must stay on /api/codex.
+function isChatGptApiBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl)
+    return isOfficialChatGptApiHost(url.hostname) && pathHasBackendApiSuffix(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+export function buildCodexRateLimitResetCreditsUrl(baseUrl: string): string {
+  const normalized = normalizeCodexBackendBaseUrl(baseUrl)
+  return isChatGptApiBaseUrl(normalized)
+    ? `${normalized}/wham/rate-limit-reset-credits`
+    : `${normalized}/api/codex/rate-limit-reset-credits`
+}
+
+export function buildCodexRateLimitResetCreditsConsumeUrl(baseUrl: string): string {
+  return `${buildCodexRateLimitResetCreditsUrl(baseUrl)}/consume`
+}
+
+async function readCodexChatGptBaseUrl(codexHomePath?: string | null): Promise<string | null> {
+  try {
+    const config = await readFile(join(getCodexHomePath(codexHomePath), 'config.toml'), 'utf8')
+    return parseTopLevelTomlStringKey(config, 'chatgpt_base_url')
+  } catch {
+    return null
+  }
+}
+
+async function resolveCodexBackendBaseUrl(codexHomePath?: string | null): Promise<string> {
+  const fromConfig = await readCodexChatGptBaseUrl(codexHomePath)
+  return normalizeCodexBackendBaseUrl(fromConfig)
+}
+
+// Why: Codex reports remaining minutes in `windowDurationMins` for known
+// primary/secondary meters. Snap that remaining value up to the smallest
+// standard window that can contain it so additional limit_ids are not all
+// forced to 5h/weekly when the API says otherwise.
+const STANDARD_WINDOW_MINUTES = [5, 15, 60, 300, 1440, 10080, 43200] as const
+
+function inferAdditionalWindowMinutes(
+  reportedRemainingMins: number | undefined,
+  fallback: number
+): number {
+  if (
+    typeof reportedRemainingMins !== 'number' ||
+    !Number.isFinite(reportedRemainingMins) ||
+    reportedRemainingMins < 0
+  ) {
+    return fallback
+  }
+  for (const window of STANDARD_WINDOW_MINUTES) {
+    if (reportedRemainingMins <= window) {
+      return window
+    }
+  }
+  return Math.max(fallback, Math.ceil(reportedRemainingMins))
+}
+
+function preferredRpcRateLimitSnapshot(wrapper: RpcRateLimitsResponse | undefined): {
+  id: string | null
+  snapshot: RpcRateLimitSnapshot | undefined
+} {
+  // Why: rateLimits is the declared preferred meter; scanning by-id first can
+  // swap session/weekly onto a non-primary limit on multi-meter plans.
+  if (wrapper?.rateLimits) {
+    const limitId = wrapper.rateLimits.limitId?.trim() || null
+    return { id: limitId ?? 'codex', snapshot: wrapper.rateLimits }
+  }
+  const byId = wrapper?.rateLimitsByLimitId
+  if (byId?.codex) {
+    return { id: 'codex', snapshot: byId.codex }
+  }
+  if (byId) {
+    for (const [id, snapshot] of Object.entries(byId)) {
+      if (snapshot) {
+        return { id, snapshot }
+      }
+    }
+  }
+  return { id: null, snapshot: undefined }
+}
+
+function limitSnapshotDisplayName(id: string, snapshot: RpcRateLimitSnapshot): string {
+  const named = snapshot.limitName?.trim() || snapshot.limitId?.trim() || id
+  return named === 'codex' ? 'Session' : named
+}
+
+// Why: multi-meter plans expose additional limit_ids beyond the primary codex
+// snapshot. Surface them as named buckets while keeping session/weekly for the
+// preferred (usually "codex") pair used by compact status-bar UI.
+function mapRpcRateLimitsPayload(wrapper: RpcRateLimitsResponse | undefined): {
+  session: RateLimitWindow | null
+  weekly: RateLimitWindow | null
+  buckets?: RateLimitBucket[]
+} {
+  const preferred = preferredRpcRateLimitSnapshot(wrapper)
+  const session = mapRpcWindow(preferred.snapshot?.primary, 300)
+  const weekly = mapRpcWindow(preferred.snapshot?.secondary, 10080)
+  const byId = wrapper?.rateLimitsByLimitId
+  if (!byId) {
+    return { session, weekly }
+  }
+
+  const entries = Object.entries(byId).filter(
+    (entry): entry is [string, RpcRateLimitSnapshot] => entry[1] != null
+  )
+  const preferredId = preferred.id ?? 'codex'
+  const hasAdditional = entries.some(([id]) => id !== preferredId)
+  if (!hasAdditional) {
+    return { session, weekly }
+  }
+
+  const buckets: RateLimitBucket[] = []
+  for (const [id, snapshot] of entries) {
+    // Why: session/weekly already carry the preferred primary/secondary; putting
+    // them in buckets too duplicates the same meter in tooltip/status-bar UI.
+    if (id === preferredId) {
+      continue
+    }
+    const name = limitSnapshotDisplayName(id, snapshot)
+    // Why: additional meters are not guaranteed to be 5h/weekly. Prefer the
+    // API's windowDurationMins (snapped to a standard window) over forcing the
+    // preferred-plan labels onto every limit_id.
+    const primary = mapRpcWindow(
+      snapshot.primary,
+      inferAdditionalWindowMinutes(snapshot.primary?.windowDurationMins, 300)
+    )
+    if (primary) {
+      buckets.push({ name, ...primary })
+    }
+    const secondary = mapRpcWindow(
+      snapshot.secondary,
+      inferAdditionalWindowMinutes(snapshot.secondary?.windowDurationMins, 10080)
+    )
+    if (secondary) {
+      buckets.push({ name: `${name} weekly`, ...secondary })
+    }
+  }
+
+  return {
+    session,
+    weekly,
+    ...(buckets.length > 0 ? { buckets } : {})
+  }
+}
+
+// ---------------------------------------------------------------------------
+// RPC fetch — spawn `codex -s read-only -a untrusted app-server`
+// ---------------------------------------------------------------------------
 
 function mapBackendUsageWindow(
   raw: BackendRateLimitWindow | null | undefined,
@@ -723,9 +949,7 @@ async function fetchViaRpc(options?: FetchCodexRateLimitsOptions): Promise<Provi
             }
 
             const wrapper = msg.result as RpcRateLimitsResponse | undefined
-            const result = wrapper?.rateLimits
-            const session = mapRpcWindow(result?.primary, 300)
-            const weekly = mapRpcWindow(result?.secondary, 10080)
+            const { session, weekly, buckets } = mapRpcRateLimitsPayload(wrapper)
             const rateLimitResetCredits = mapRpcRateLimitResetCredits(
               wrapper?.rateLimitResetCredits
             )
@@ -735,6 +959,7 @@ async function fetchViaRpc(options?: FetchCodexRateLimitsOptions): Promise<Provi
                 provider: 'codex',
                 session,
                 weekly,
+                ...(buckets ? { buckets } : {}),
                 ...(rateLimitResetCredits !== undefined ? { rateLimitResetCredits } : {}),
                 updatedAt: Date.now(),
                 error: null,
