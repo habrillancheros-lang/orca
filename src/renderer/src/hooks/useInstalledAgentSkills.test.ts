@@ -195,6 +195,23 @@ describe('discoverInstalledAgentSkills', () => {
     }
   }
 
+  function projectHostTarget(index: number): {
+    projectRuntime: ProjectExecutionRuntimeResolution
+  } {
+    return {
+      projectRuntime: {
+        status: 'resolved',
+        runtime: {
+          kind: 'windows-host',
+          hostPlatform: 'win32',
+          projectId: `repo-${index}`,
+          reason: 'project-override',
+          cacheKey: `repo-${index}:windows-host`
+        }
+      }
+    }
+  }
+
   it('starts a fresh scan when a forced refresh arrives during a background scan', async () => {
     const firstScan = deferred<SkillDiscoveryResult>()
     const secondScan = deferred<SkillDiscoveryResult>()
@@ -307,5 +324,31 @@ describe('discoverInstalledAgentSkills', () => {
       runtime: 'host',
       projectRuntime: projectHostRuntime
     })
+  })
+
+  it('evicts oldest resolved discovery results after the cache cap', async () => {
+    const result = discoveryResult([skill({ name: 'project-skill' })])
+    const discover = vi.fn().mockResolvedValue(result)
+    vi.stubGlobal('window', {
+      api: { skills: { discover } }
+    })
+    const { cacheMax, discoverInstalledAgentSkills } =
+      _installedAgentSkillDiscoveryInternalsForTests
+    const targets = Array.from({ length: cacheMax + 1 }, (_, index) => projectHostTarget(index))
+
+    for (const target of targets.slice(0, cacheMax)) {
+      await expect(discoverInstalledAgentSkills(false, target)).resolves.toBe(result)
+    }
+    expect(discover).toHaveBeenCalledTimes(cacheMax)
+
+    await expect(discoverInstalledAgentSkills(false, targets[0])).resolves.toBe(result)
+    await expect(discoverInstalledAgentSkills(false, targets[cacheMax])).resolves.toBe(result)
+    expect(discover).toHaveBeenCalledTimes(cacheMax + 1)
+
+    await expect(discoverInstalledAgentSkills(false, targets[0])).resolves.toBe(result)
+    expect(discover).toHaveBeenCalledTimes(cacheMax + 1)
+
+    await expect(discoverInstalledAgentSkills(false, targets[1])).resolves.toBe(result)
+    expect(discover).toHaveBeenCalledTimes(cacheMax + 2)
   })
 })

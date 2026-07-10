@@ -7,6 +7,14 @@ import type {
 } from '../../../shared/skills'
 import { ORCHESTRATION_SKILL_NAME } from '@/lib/agent-feature-install-commands'
 import { markOrchestrationSetupComplete } from '@/lib/orchestration-setup-state'
+import {
+  clearInstalledAgentSkillDiscoveryCache,
+  INSTALLED_AGENT_SKILL_DISCOVERY_CACHE_MAX,
+  peekInstalledAgentSkillDiscoveryCache,
+  readInstalledAgentSkillDiscoveryCache,
+  resetInstalledAgentSkillDiscoveryCacheForTests,
+  writeInstalledAgentSkillDiscoveryCache
+} from './installed-agent-skill-discovery-cache'
 import { useMountedRef } from './useMountedRef'
 
 const INSTALLED_AGENT_SKILLS_CHANGED_EVENT = 'orca:installed-agent-skills-changed'
@@ -32,7 +40,6 @@ export type InstalledAgentSkillState = {
   refresh: () => Promise<boolean>
 }
 
-let cachedDiscoveryByTarget = new Map<string, SkillDiscoveryResult>()
 let pendingDiscoveryByTarget = new Map<string, Promise<SkillDiscoveryResult>>()
 let pendingDiscoverySatisfiesForcedRefreshByTarget = new Map<string, boolean>()
 
@@ -77,7 +84,7 @@ export function hasInstalledAgentSkillNamed(
 }
 
 export function notifyInstalledAgentSkillsChanged(): void {
-  cachedDiscoveryByTarget.clear()
+  clearInstalledAgentSkillDiscoveryCache()
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(INSTALLED_AGENT_SKILLS_CHANGED_EVENT))
   }
@@ -129,7 +136,7 @@ function startInstalledAgentSkillDiscovery(
   const discovery = window.api.skills
     .discover(normalizedTarget)
     .then((result) => {
-      cachedDiscoveryByTarget.set(key, result)
+      writeInstalledAgentSkillDiscoveryCache(key, result)
       return result
     })
     .finally(() => {
@@ -148,7 +155,7 @@ async function discoverInstalledAgentSkills(
   target?: SkillDiscoveryTarget
 ): Promise<SkillDiscoveryResult> {
   const key = getSkillDiscoveryTargetKey(target)
-  const cachedDiscovery = cachedDiscoveryByTarget.get(key)
+  const cachedDiscovery = readInstalledAgentSkillDiscoveryCache(key)
   if (!force && cachedDiscovery) {
     return cachedDiscovery
   }
@@ -175,10 +182,11 @@ async function discoverInstalledAgentSkills(
 
 export const _installedAgentSkillDiscoveryInternalsForTests = {
   discoverInstalledAgentSkills,
+  cacheMax: INSTALLED_AGENT_SKILL_DISCOVERY_CACHE_MAX,
   getSkillDiscoveryTargetKey,
   isOrchestrationSkillName,
   reset(): void {
-    cachedDiscoveryByTarget = new Map()
+    resetInstalledAgentSkillDiscoveryCacheForTests()
     pendingDiscoveryByTarget = new Map()
     pendingDiscoverySatisfiesForcedRefreshByTarget = new Map()
   }
@@ -199,7 +207,7 @@ export function useInstalledAgentSkillNames(
   const skillNamesKey = skillNames.map(normalizeSkillName).join('\n')
   const candidateSkillNames = useMemo(() => skillNamesKey.split('\n'), [skillNamesKey])
   const discoveryTargetKey = getSkillDiscoveryTargetKey(discoveryTarget)
-  const cachedDiscovery = cachedDiscoveryByTarget.get(discoveryTargetKey) ?? null
+  const cachedDiscovery = peekInstalledAgentSkillDiscoveryCache(discoveryTargetKey)
   const [result, setResult] = useState<SkillDiscoveryResult | null>(cachedDiscovery)
   const [loading, setLoading] = useState(enabled && !cachedDiscovery)
   const [error, setError] = useState<string | null>(null)
@@ -217,7 +225,7 @@ export function useInstalledAgentSkillNames(
     stateResetInputRef.current.discoveryTargetKey !== discoveryTargetKey ||
     stateResetInputRef.current.enabled !== enabled
   ) {
-    const nextCachedDiscovery = cachedDiscoveryByTarget.get(discoveryTargetKey) ?? null
+    const nextCachedDiscovery = peekInstalledAgentSkillDiscoveryCache(discoveryTargetKey)
     const nextLoading = enabled && !nextCachedDiscovery
     stateResetInputRef.current = { discoveryTargetKey, enabled }
     resultForRender = nextCachedDiscovery
