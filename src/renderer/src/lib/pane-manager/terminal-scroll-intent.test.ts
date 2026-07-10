@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  _clearTerminalScrollIntentKeysForTest,
+  _getTerminalScrollIntentKeyCountForTest,
   attachTerminalScrollIntentTracking,
   captureTerminalWriteScrollIntent,
+  clearTerminalScrollIntentKey,
   enforceTerminalCurrentScrollIntent,
   enforceTerminalWriteScrollIntent,
   getTerminalScrollIntentKind,
@@ -83,6 +86,7 @@ class TestElement extends EventTarget {
 
 describe('terminal scroll intent', () => {
   afterEach(() => {
+    _clearTerminalScrollIntentKeysForTest()
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
@@ -250,6 +254,32 @@ describe('terminal scroll intent', () => {
     expect(getTerminalScrollIntentKind(remountedTerminal)).toBe('pinnedViewport')
 
     firstDisposable.dispose()
+    remountedDisposable.dispose()
+  })
+
+  it('clears pane-keyed intent when the durable leaf id is retired', () => {
+    vi.stubGlobal('Element', TestElement)
+    const terminal = createTerminal({ viewportY: 76, baseY: 100 })
+    const host = new TestElement() as unknown as HTMLElement
+    const disposable = attachTerminalScrollIntentTracking(terminal, host, 'retired-leaf')
+    markTerminalPinnedViewport(terminal)
+
+    expect(_getTerminalScrollIntentKeyCountForTest()).toBe(1)
+
+    clearTerminalScrollIntentKey('retired-leaf')
+    expect(_getTerminalScrollIntentKeyCountForTest()).toBe(0)
+
+    const remountedTerminal = createTerminal({ viewportY: 100, baseY: 100 })
+    const remountedHost = new TestElement() as unknown as HTMLElement
+    const remountedDisposable = attachTerminalScrollIntentTracking(
+      remountedTerminal,
+      remountedHost,
+      'retired-leaf'
+    )
+
+    expect(getTerminalScrollIntentKind(remountedTerminal)).toBe('followOutput')
+
+    disposable.dispose()
     remountedDisposable.dispose()
   })
 

@@ -112,6 +112,18 @@ function bindTerminalScrollIntentKey(
   return existing
 }
 
+export function clearTerminalScrollIntentKey(key: TerminalScrollIntentKey): void {
+  terminalScrollIntentByKey.delete(key)
+}
+
+export function _getTerminalScrollIntentKeyCountForTest(): number {
+  return terminalScrollIntentByKey.size
+}
+
+export function _clearTerminalScrollIntentKeysForTest(): void {
+  terminalScrollIntentByKey.clear()
+}
+
 function clampViewportY(viewportY: number, baseY: number): number {
   return Math.max(0, Math.min(viewportY, baseY))
 }
