@@ -64,10 +64,29 @@ type WorkDirCacheEntry = {
 // Re-reading it once per session would be O(n^2); memoize by path + mtime so a
 // scan reads the index at most once and the cache self-invalidates when Kimi
 // appends a new session (mtime bump).
+export const KIMI_WORK_DIR_CACHE_MAX_INDEX_PATHS = 64
 const workDirCacheByIndexPath = new Map<string, WorkDirCacheEntry>()
 
 export function clearKimiSessionIndexCache(): void {
   workDirCacheByIndexPath.clear()
+}
+
+export function hasKimiSessionIndexCacheEntryForTests(indexPath: string): boolean {
+  return workDirCacheByIndexPath.has(indexPath)
+}
+
+function rememberWorkDirCacheEntry(indexPath: string, entry: WorkDirCacheEntry): void {
+  workDirCacheByIndexPath.delete(indexPath)
+  workDirCacheByIndexPath.set(indexPath, entry)
+  // Why: Kimi homes can vary by override, WSL home, and environment; keep
+  // parsed session_index maps recent, not process-lifetime.
+  while (workDirCacheByIndexPath.size > KIMI_WORK_DIR_CACHE_MAX_INDEX_PATHS) {
+    const oldest = workDirCacheByIndexPath.keys().next().value
+    if (oldest === undefined) {
+      return
+    }
+    workDirCacheByIndexPath.delete(oldest)
+  }
 }
 
 export async function readKimiWorkDirBySessionId(indexPath: string): Promise<Map<string, string>> {
@@ -81,11 +100,12 @@ export async function readKimiWorkDirBySessionId(indexPath: string): Promise<Map
 
   const cached = workDirCacheByIndexPath.get(indexPath)
   if (cached && cached.mtimeMs === mtimeMs) {
+    rememberWorkDirCacheEntry(indexPath, cached)
     return cached.map
   }
 
   const map = parseKimiSessionIndex(indexPath)
-  workDirCacheByIndexPath.set(indexPath, { mtimeMs, map })
+  rememberWorkDirCacheEntry(indexPath, { mtimeMs, map })
   return map
 }
 
