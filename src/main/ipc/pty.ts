@@ -570,6 +570,11 @@ type GetSelectedCodexHomePath = (target?: CodexAccountSelectionTarget) => string
 type PrepareClaudeAuth = (
   target?: ClaudeAccountSelectionTarget
 ) => Promise<ClaudeRuntimeAuthPreparation>
+// Why: synchronous companion to PrepareClaudeAuth — lets the spawn gate know
+// whether a launch is a per-worktree-pinned (injected) account *before*
+// paying for the async prepare/keychain work, so the global switch-block
+// check below can exempt it without weakening the global-selection path.
+type IsInjectedClaudeAccountTarget = (target?: ClaudeAccountSelectionTarget) => boolean
 
 function getCodexSelectionTargetForPty(
   shellPath: string | undefined,
@@ -581,6 +586,21 @@ function getCodexSelectionTargetForPty(
     return { runtime: 'wsl', wslDistro: wslPath?.distro ?? wslDistro ?? null }
   }
   return { runtime: 'host' }
+}
+
+// Resolves the per-worktree Claude account binding (if any) fresh at spawn time
+// and layers it onto the runtime selection target as an override. Unassigned
+// worktrees return the base target unchanged, preserving global selection.
+function getClaudeSelectionTargetForPty(
+  base: CodexAccountSelectionTarget,
+  store: Store | undefined,
+  worktreeId: string | undefined
+): ClaudeAccountSelectionTarget {
+  const overrideAccountId =
+    store && typeof worktreeId === 'string'
+      ? (store.getWorktreeMeta(worktreeId)?.claudeAccountId ?? undefined)
+      : undefined
+  return overrideAccountId ? { ...base, overrideAccountId } : base
 }
 
 function getCompatibleSelectedCodexHomePath(
@@ -1276,7 +1296,11 @@ export function registerPtyHandlers(
     // Why: returns true (once, consuming the flag) for the crash-recovery reload
     // so its did-finish-load skips the orphan sweep and keeps live PTYs (#5787).
     isRecoveryReloadInFlight?: (webContentsId: number) => boolean
-  }
+  },
+  // Why: appended as a trailing optional param (rather than inserted earlier)
+  // so the ~130 existing positional call sites in tests/wiring do not need
+  // updating; omitting it just means no launch is treated as injected.
+  isInjectedClaudeAccountTarget?: IsInjectedClaudeAccountTarget
 ): void {
   registerRendererLifecycleResetHandlers(mainWindow.webContents)
 
@@ -2104,9 +2128,6 @@ export function registerPtyHandlers(
       const cwd = resolvePtySpawnStartupCwd(args.worktreeId, args.cwd)
       const provider = getProvider(args.connectionId)
       const isClaudeLaunch = !args.connectionId && isClaudeLaunchCommand(args.command)
-      if (isClaudeLaunch && isClaudeAuthSwitchInProgress()) {
-        throw new Error('A Claude account switch is in progress. Try again after it finishes.')
-      }
       // Why: runtime-created terminals do not carry renderer-computed
       // projectRuntime, so resolve from worktreeId to honor project Windows runtime.
       const terminalRuntimeOptions =
@@ -2124,9 +2145,29 @@ export function registerPtyHandlers(
         cwd,
         terminalRuntimeOptions.terminalWindowsWslDistro ?? null
       )
+      const claudeSelectionTarget = getClaudeSelectionTargetForPty(
+        codexSelectionTarget,
+        store,
+        args.worktreeId
+      )
+      // Why: a per-worktree-pinned (injected) Claude account launches against
+      // its own CLAUDE_CONFIG_DIR and never touches the shared ~/.claude
+      // runtime that the global switch-block protects (live-pty-gate.ts) —
+      // the Claude CLI owns that config dir's own token refresh, and Orca
+      // does no proactive materialization for it (doSyncForCurrentSelection
+      // early-returns for injected accounts). An in-progress GLOBAL account
+      // switch must not stall a launch that never reads/writes the shared
+      // runtime, so injected launches are exempt from both switch-block
+      // checks below. The non-injected (global-selection) path — which DOES
+      // read/write the shared runtime — keeps the existing block unchanged.
+      const isInjectedClaudeLaunch =
+        isClaudeLaunch && Boolean(isInjectedClaudeAccountTarget?.(claudeSelectionTarget))
+      if (isClaudeLaunch && !isInjectedClaudeLaunch && isClaudeAuthSwitchInProgress()) {
+        throw new Error('A Claude account switch is in progress. Try again after it finishes.')
+      }
       const claudeAuth =
-        isClaudeLaunch && prepareClaudeAuth ? await prepareClaudeAuth(codexSelectionTarget) : null
-      if (isClaudeLaunch && isClaudeAuthSwitchInProgress()) {
+        isClaudeLaunch && prepareClaudeAuth ? await prepareClaudeAuth(claudeSelectionTarget) : null
+      if (isClaudeLaunch && !isInjectedClaudeLaunch && isClaudeAuthSwitchInProgress()) {
         throw new Error('A Claude account switch is in progress. Try again after it finishes.')
       }
       if (claudeAuth?.stripAuthEnv && hasClaudeAuthEnvConflict(args.env)) {
@@ -2752,9 +2793,6 @@ export function registerPtyHandlers(
       spawnTiming.mark('preflight')
       const provider = getProvider(args.connectionId)
       const isClaudeLaunch = !args.connectionId && isClaudeLaunchCommand(args.command)
-      if (isClaudeLaunch && isClaudeAuthSwitchInProgress()) {
-        throw new Error('A Claude account switch is in progress. Try again after it finishes.')
-      }
       const terminalRuntimeOptions =
         process.platform === 'win32' && !args.connectionId
           ? resolveLocalWindowsTerminalRuntimeOptions({
@@ -2770,10 +2808,25 @@ export function registerPtyHandlers(
         cwd,
         terminalRuntimeOptions.terminalWindowsWslDistro ?? null
       )
+      const claudeSelectionTarget = getClaudeSelectionTargetForPty(
+        initialSelectionTarget,
+        store,
+        args.worktreeId
+      )
+      // Why: see the matching comment in runtime.setPtyController's spawn
+      // above — an injected (per-worktree-pinned) launch bypasses the shared
+      // ~/.claude runtime entirely, so it is exempt from the global
+      // switch-block. The non-injected (global-selection) path keeps the
+      // existing block unchanged.
+      const isInjectedClaudeLaunch =
+        isClaudeLaunch && Boolean(isInjectedClaudeAccountTarget?.(claudeSelectionTarget))
+      if (isClaudeLaunch && !isInjectedClaudeLaunch && isClaudeAuthSwitchInProgress()) {
+        throw new Error('A Claude account switch is in progress. Try again after it finishes.')
+      }
       const claudeAuth =
-        isClaudeLaunch && prepareClaudeAuth ? await prepareClaudeAuth(initialSelectionTarget) : null
+        isClaudeLaunch && prepareClaudeAuth ? await prepareClaudeAuth(claudeSelectionTarget) : null
       spawnTiming.mark('auth')
-      if (isClaudeLaunch && isClaudeAuthSwitchInProgress()) {
+      if (isClaudeLaunch && !isInjectedClaudeLaunch && isClaudeAuthSwitchInProgress()) {
         throw new Error('A Claude account switch is in progress. Try again after it finishes.')
       }
       if (claudeAuth?.stripAuthEnv && hasClaudeAuthEnvConflict(args.env)) {
@@ -3925,7 +3978,8 @@ export function registerHeadlessPtyRuntime(
   getSelectedCodexHomePath?: GetSelectedCodexHomePath,
   getSettings?: () => GlobalSettings,
   prepareClaudeAuth?: PrepareClaudeAuth,
-  store?: Store
+  store?: Store,
+  isInjectedClaudeAccountTarget?: IsInjectedClaudeAccountTarget
 ): void {
   // Why: headless `orca serve` has no renderer window, but the runtime still
   // needs the same PTY controller and provider listeners as desktop so remote
@@ -3944,7 +3998,9 @@ export function registerHeadlessPtyRuntime(
     getSelectedCodexHomePath,
     getSettings,
     prepareClaudeAuth,
-    store
+    store,
+    undefined,
+    isInjectedClaudeAccountTarget
   )
 }
 

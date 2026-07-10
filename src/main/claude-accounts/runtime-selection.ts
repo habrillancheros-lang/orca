@@ -7,6 +7,13 @@ import type {
 export type ClaudeAccountSelectionTarget = {
   runtime?: 'host' | 'wsl'
   wslDistro?: string | null
+  /** Per-worktree pinned account id. When set and it resolves to a valid owned
+   *  account whose runtime (host vs WSL, including distro) matches this target,
+   *  the launch injects that account's CLAUDE_CONFIG_DIR (host) or
+   *  wslLinuxAuthPath (WSL) instead of using the global selection. Ignored when
+   *  null/invalid/runtime-mismatched (falls back to global, warning on
+   *  mismatch), so unassigned worktrees keep today's behavior. */
+  overrideAccountId?: string | null
 }
 
 export type NormalizedClaudeAccountSelectionTarget = {

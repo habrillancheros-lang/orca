@@ -192,7 +192,12 @@ import {
   unregisterSshPtyProvider,
   getLocalPtyProvider
 } from './pty'
-import { hasLiveClaudePtys, markClaudePtySpawned } from '../claude-accounts/live-pty-gate'
+import {
+  beginClaudeAuthSwitch,
+  endClaudeAuthSwitch,
+  hasLiveClaudePtys,
+  markClaudePtySpawned
+} from '../claude-accounts/live-pty-gate'
 import * as livePtyGate from '../claude-accounts/live-pty-gate'
 import {
   encodePowerShellCommand,
@@ -384,6 +389,11 @@ describe('registerPtyHandlers', () => {
     vi.useRealTimers()
     unregisterSshPtyProvider('ssh-1')
     setLocalPtyProvider(new LocalPtyProvider())
+    // Why: the global switch-block tests below leave this set if they throw
+    // before reaching their own cleanup; reset it unconditionally so a
+    // failure can't leak isClaudeAuthSwitchInProgress() === true into
+    // unrelated later tests in this file.
+    endClaudeAuthSwitch()
     if (savedProcessPlatform) {
       Object.defineProperty(process, 'platform', savedProcessPlatform)
     }
@@ -721,6 +731,80 @@ describe('registerPtyHandlers', () => {
       await handlers.get('pty:kill')!(null, { id: spawnResult.id })
 
       expect(hasLiveClaudePtys()).toBe(false)
+    })
+
+    it('does not block an injected (per-worktree-pinned) Claude launch while a global account switch is in progress', async () => {
+      const prepareClaudeAuth = vi.fn(async () => ({
+        configDir: '/tmp/claude-injected',
+        envPatch: { CLAUDE_CONFIG_DIR: '/tmp/claude-injected' },
+        stripAuthEnv: true,
+        provenance: 'managed:account-injected:injected'
+      }))
+      const isInjectedClaudeAccountTarget = vi.fn(() => true)
+      registerPtyHandlers(
+        mainWindow as never,
+        undefined,
+        undefined,
+        undefined,
+        prepareClaudeAuth,
+        undefined,
+        undefined,
+        isInjectedClaudeAccountTarget
+      )
+
+      beginClaudeAuthSwitch()
+      try {
+        const spawnResult = (await handlers.get('pty:spawn')!(null, {
+          cols: 80,
+          rows: 24,
+          command: 'claude',
+          worktreeId: 'wt-injected'
+        })) as { id: string }
+
+        expect(spawnResult.id).toBeDefined()
+        expect(isInjectedClaudeAccountTarget).toHaveBeenCalled()
+        expect(prepareClaudeAuth).toHaveBeenCalledTimes(1)
+
+        await handlers.get('pty:kill')!(null, { id: spawnResult.id })
+      } finally {
+        endClaudeAuthSwitch()
+      }
+    })
+
+    it('still blocks a non-injected (global-selection) Claude launch while a global account switch is in progress', async () => {
+      const prepareClaudeAuth = vi.fn(async () => ({
+        configDir: '/tmp/claude',
+        envPatch: {},
+        stripAuthEnv: false,
+        provenance: 'managed:account-1'
+      }))
+      // Why: no per-worktree override resolves for this launch, so it must
+      // still go through the global shared-runtime switch-block.
+      const isInjectedClaudeAccountTarget = vi.fn(() => false)
+      registerPtyHandlers(
+        mainWindow as never,
+        undefined,
+        undefined,
+        undefined,
+        prepareClaudeAuth,
+        undefined,
+        undefined,
+        isInjectedClaudeAccountTarget
+      )
+
+      beginClaudeAuthSwitch()
+      try {
+        await expect(
+          handlers.get('pty:spawn')!(null, {
+            cols: 80,
+            rows: 24,
+            command: 'claude'
+          })
+        ).rejects.toThrow('A Claude account switch is in progress. Try again after it finishes.')
+        expect(prepareClaudeAuth).not.toHaveBeenCalled()
+      } finally {
+        endClaudeAuthSwitch()
+      }
     })
 
     it('clears Claude live-PTY tracking from shared provider teardown', () => {
@@ -1296,6 +1380,7 @@ describe('registerPtyHandlers', () => {
           ...args.settings
         }
         return {
+          getWorktreeMeta: vi.fn(),
           getRepo: vi.fn((repoId: string) =>
             repoId === 'repo-1' ? { id: 'repo-1', path: 'C:\\repo' } : undefined
           ),
@@ -2091,6 +2176,7 @@ describe('registerPtyHandlers', () => {
           })
         )
         const store = {
+          getWorktreeMeta: vi.fn(),
           upsertSshRemotePtyLease: vi.fn(),
           persistPtyBinding: vi.fn()
         }
@@ -4549,6 +4635,7 @@ describe('registerPtyHandlers', () => {
       }): Promise<{ id: string }>
     }
     const store = {
+      getWorktreeMeta: vi.fn(),
       persistPtyBinding: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
@@ -4637,6 +4724,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       persistPtyBinding: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
@@ -4752,6 +4840,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       persistPtyBinding: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
@@ -4899,6 +4988,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       persistPtyBinding: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
@@ -4994,6 +5084,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(),
       removeSshRemotePtyLease: vi.fn(),
@@ -5068,6 +5159,7 @@ describe('registerPtyHandlers', () => {
       }): Promise<{ id: string }>
     }
     const store = {
+      getWorktreeMeta: vi.fn(),
       persistPtyBinding: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
@@ -5151,6 +5243,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(),
       removeSshRemotePtyLease: vi.fn(),
@@ -5250,6 +5343,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn()
     }
@@ -5354,6 +5448,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(() => {
         throw new Error('disk full')
@@ -5449,6 +5544,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(),
       removeSshRemotePtyLease: vi.fn(),
@@ -5556,7 +5652,8 @@ describe('registerPtyHandlers', () => {
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(),
       removeSshRemotePtyLease: vi.fn(),
-      markSshRemotePtyLease: vi.fn()
+      markSshRemotePtyLease: vi.fn(),
+      getWorktreeMeta: vi.fn()
     }
     let controller: RuntimeSpawnController | null = null
     const runtime = {
@@ -5652,6 +5749,7 @@ describe('registerPtyHandlers', () => {
       getProfiles: vi.fn()
     } as never)
     const store = {
+      getWorktreeMeta: vi.fn(),
       upsertSshRemotePtyLease: vi.fn(),
       persistPtyBinding: vi.fn(() => {
         throw new Error('disk full')

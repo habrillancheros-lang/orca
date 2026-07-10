@@ -30,6 +30,7 @@ import {
   writeManagedClaudeKeychainCredentials
 } from './keychain'
 import {
+  getClaudeWslSelectionKey,
   getSelectedClaudeAccountIdForTarget,
   normalizeClaudeAccountSelectionTarget,
   normalizeClaudeRuntimeSelection,
@@ -108,6 +109,14 @@ export class ClaudeRuntimeAuthService {
   private lastWrittenOauthAccount: unknown = null
   private skipNextReadBackForAccountId: string | null = null
   private managedRefreshDeferredByLivePtyAccountId: string | null = null
+  // Windows-only: caches the resolved canonical WSL auth path for owned WSL-
+  // pinned accounts, keyed by `${account.id}:${managedAuthPath}`. getOwnedManaged
+  // AuthPath() shells out to `wsl.exe` synchronously to validate ownership, and
+  // hasInjectedAccountOverride() runs it on the PTY spawn hot path — so without
+  // this cache every launch would block the main process on a WSL subprocess.
+  // Only successful (non-null) resolutions are cached; failures re-attempt so a
+  // transiently-unavailable distro isn't sticky.
+  private readonly ownedWslAuthPathCache = new Map<string, string>()
 
   constructor(private readonly store: Store) {
     this.initializeLastSyncedState()
@@ -119,6 +128,7 @@ export class ClaudeRuntimeAuthService {
   ): Promise<ClaudeRuntimeAuthPreparation> {
     const effectiveTarget = target ?? this.getDefaultAccountSelectionTarget()
     await this.syncForCurrentSelection(effectiveTarget)
+    await this.seedInjectedHostAccountKeychain(effectiveTarget)
     return this.getPreparation(effectiveTarget)
   }
 
@@ -159,6 +169,21 @@ export class ClaudeRuntimeAuthService {
     return this.pathResolver.getRuntimePaths().configDir
   }
 
+  // Synchronous, side-effect-free check for whether a launch target resolves
+  // to a valid per-worktree-pinned (injected) account — i.e. whether the
+  // upcoming prepareForClaudeLaunch() call will inject that account's own
+  // config dir instead of touching the shared global selection/materialized
+  // ~/.claude. Reuses the exact resolveInjectedAccount() resolution that
+  // getPreparation()/doSyncForCurrentSelection() use, so callers (the PTY
+  // spawn gate) can decide whether the global Claude-account-switch block
+  // applies to a launch before paying for the async prepare/keychain work.
+  hasInjectedAccountOverride(target?: ClaudeAccountSelectionTarget): boolean {
+    const effectiveTarget = this.resolveWslDefaultTarget(
+      target ?? this.getDefaultAccountSelectionTarget()
+    )
+    return this.resolveInjectedAccount(effectiveTarget, this.store.getSettings()) !== null
+  }
+
   private initializeLastSyncedState(): void {
     const settings = this.store.getSettings()
     this.lastSyncedAccountId = getSelectedClaudeAccountIdForTarget(settings, { runtime: 'host' })
@@ -181,6 +206,15 @@ export class ClaudeRuntimeAuthService {
   private async doSyncForCurrentSelection(target?: ClaudeAccountSelectionTarget): Promise<void> {
     const settings = this.store.getSettings()
     const effectiveTarget = this.resolveWslDefaultTarget(target)
+    // Injected (per-worktree pinned) accounts bypass materialization: the
+    // launch injects a per-terminal CLAUDE_CONFIG_DIR (host) or Linux
+    // CLAUDE_CONFIG_DIR (WSL) instead of mutating shared ~/.claude or the
+    // global switch-block/selection. Mirrors the WSL early-return below.
+    // warnOnMismatch: true makes this the single point per sync cycle that
+    // logs a runtime-incompatible override before falling back to global.
+    if (this.resolveInjectedAccount(effectiveTarget, settings, { warnOnMismatch: true })) {
+      return
+    }
     const normalizedTarget = normalizeClaudeAccountSelectionTarget(effectiveTarget)
     const activeAccountId = getSelectedClaudeAccountIdForTarget(settings, normalizedTarget)
     const activeAccount = this.getActiveAccount(settings.claudeManagedAccounts, activeAccountId)
@@ -645,6 +679,34 @@ export class ClaudeRuntimeAuthService {
     const normalizedTarget = this.resolveWslDefaultTarget(
       target ?? this.getDefaultAccountSelectionTarget(settings)
     )
+    // Per-worktree pinned account: inject the account's own config dir instead
+    // of materializing it into shared ~/.claude (host) or using the global WSL
+    // selection, so multiple worktrees can run different accounts concurrently.
+    // A host override injects its managedAuthPath; a WSL override injects its
+    // wslLinuxAuthPath, mirroring the global-selection WSL branch below.
+    const injectedAccount = this.resolveInjectedAccount(normalizedTarget, settings)
+    if (injectedAccount?.managedAuthRuntime === 'wsl' && injectedAccount.wslLinuxAuthPath) {
+      return {
+        configDir: injectedAccount.managedAuthPath,
+        runtime: 'wsl',
+        wslDistro: injectedAccount.wslDistro ?? null,
+        wslLinuxConfigDir: injectedAccount.wslLinuxAuthPath,
+        envPatch: { CLAUDE_CONFIG_DIR: injectedAccount.wslLinuxAuthPath },
+        stripAuthEnv: true,
+        provenance: `managed:${injectedAccount.id}:wsl:injected:${injectedAccount.wslDistro ?? ''}`
+      }
+    }
+    if (injectedAccount && injectedAccount.managedAuthRuntime !== 'wsl') {
+      return {
+        configDir: injectedAccount.managedAuthPath,
+        runtime: 'host',
+        wslDistro: null,
+        wslLinuxConfigDir: null,
+        envPatch: { CLAUDE_CONFIG_DIR: injectedAccount.managedAuthPath },
+        stripAuthEnv: true,
+        provenance: `managed:${injectedAccount.id}:injected`
+      }
+    }
     const activeAccountId = getSelectedClaudeAccountIdForTarget(settings, normalizedTarget)
     const activeAccount = this.getActiveAccount(settings.claudeManagedAccounts, activeAccountId)
     if (
@@ -719,6 +781,124 @@ export class ClaudeRuntimeAuthService {
     return accounts.find((account) => account.id === activeAccountId) ?? null
   }
 
+  // Resolves a per-worktree pinned account into the account to inject, or null
+  // to fall back to the global selection. A host worktree only honors a host
+  // override; a WSL worktree only honors a WSL override whose distro matches
+  // the launch (or the default distro when the target has none). On a runtime/
+  // distro mismatch, warns once (when requested) and falls back to global. A
+  // missing/foreign/unowned override is ignored silently, so unassigned (and
+  // misconfigured) worktrees keep today's global behavior.
+  private resolveInjectedAccount(
+    target: ClaudeAccountSelectionTarget | undefined,
+    settings = this.store.getSettings(),
+    options: { warnOnMismatch?: boolean } = {}
+  ): ClaudeManagedAccount | null {
+    const overrideAccountId = target?.overrideAccountId
+    if (!overrideAccountId) {
+      return null
+    }
+    const account = this.getActiveAccount(settings.claudeManagedAccounts, overrideAccountId)
+    if (!account) {
+      return null
+    }
+    const normalizedTarget = normalizeClaudeAccountSelectionTarget(target)
+    const accountIsWsl = account.managedAuthRuntime === 'wsl'
+    // Callers resolve a distro-less WSL target to the concrete default distro
+    // (resolveWslDefaultTarget), so an account stored as the default WSL account
+    // (wslDistro: null -> '__default__') must still match a launch whose distro
+    // resolved to that same concrete default. Canonicalize '__default__' to the
+    // concrete default on both sides before comparing. getDefaultWslDistro() is
+    // process-lifetime cached (and a no-op off Windows), so this adds no cost.
+    const defaultWslKey = getClaudeWslSelectionKey(getDefaultWslDistro())
+    const canonicalizeWslKey = (key: string): string =>
+      key === '__default__' ? defaultWslKey : key
+    const wslDistroMatches =
+      canonicalizeWslKey(getClaudeWslSelectionKey(account.wslDistro)) ===
+      canonicalizeWslKey(getClaudeWslSelectionKey(normalizedTarget.wslDistro))
+    const runtimeMismatch =
+      (normalizedTarget.runtime === 'host' && accountIsWsl) ||
+      (normalizedTarget.runtime === 'wsl' && (!accountIsWsl || !wslDistroMatches))
+    if (runtimeMismatch) {
+      if (options.warnOnMismatch) {
+        console.warn(
+          `[claude-runtime-auth] Worktree-pinned Claude account ${account.id} runtime (${
+            accountIsWsl ? `wsl:${account.wslDistro ?? 'default'}` : 'host'
+          }) does not match the launch runtime (${
+            normalizedTarget.runtime === 'wsl'
+              ? `wsl:${normalizedTarget.wslDistro ?? 'default'}`
+              : 'host'
+          }); falling back to global account selection`
+        )
+      }
+      return null
+    }
+    if (!accountIsWsl) {
+      return account.managedAuthPath && this.getOwnedManagedAuthPath(account) ? account : null
+    }
+    return account.wslLinuxAuthPath && this.getOwnedManagedAuthPath(account) ? account : null
+  }
+
+  // macOS only: Claude Code 2.1+ reads Keychain credentials from a config-dir-
+  // scoped service (`Claude Code-credentials-<sha256(configDir)[:8]>`), not
+  // the legacy unscoped service. An injected per-worktree host account points
+  // CLAUDE_CONFIG_DIR at its own managedAuthPath, so before launch we seed
+  // ONLY that scoped service from the account's managed credentials — never
+  // the legacy unscoped service, which is the shared global-selection
+  // singleton and would race across worktrees pinned to different accounts.
+  // Runs once per prepareForClaudeLaunch() call (one seed per PTY spawn).
+  // Seeds only on first launch: if the scoped service already holds valid
+  // creds, Claude owns them (possibly rotated) and we leave them untouched.
+  // Best-effort: a write failure just falls back to Claude's own login prompt
+  // for that one terminal instead of blocking the launch. No-op on
+  // Linux/Windows, where keychain ops are already no-ops and the file in the
+  // managed dir is authoritative.
+  private async seedInjectedHostAccountKeychain(
+    target?: ClaudeAccountSelectionTarget
+  ): Promise<void> {
+    if (process.platform !== 'darwin') {
+      return
+    }
+    const normalizedTarget = this.resolveWslDefaultTarget(
+      target ?? this.getDefaultAccountSelectionTarget()
+    )
+    const account = this.resolveInjectedAccount(normalizedTarget)
+    // WSL accounts are isolated by their own Linux CLAUDE_CONFIG_DIR and need
+    // no Keychain seed (see WSL comment on doSyncForCurrentSelection above).
+    if (!account || account.managedAuthRuntime === 'wsl') {
+      return
+    }
+    try {
+      // Only bootstrap the scoped service on first launch. The seed source is
+      // the managed keychain (keyed by account.id), but once Claude runs with
+      // CLAUDE_CONFIG_DIR=managedAuthPath it owns the scoped service (keyed by
+      // sha256(managedAuthPath)) and may rotate/refresh the tokens there.
+      // Injected accounts are CLI-owned (no read-back), so the managed copy is
+      // never updated to match — re-seeding it would clobber a fresher refresh
+      // token and break auth. The scoped service for this per-account config
+      // dir only ever holds this account's creds, so if valid creds already
+      // exist there, leave Claude's copy in place.
+      const existingScopedCredentials = await this.readActiveClaudeKeychainCredentialsBestEffort(
+        account.managedAuthPath
+      )
+      if (
+        existingScopedCredentials &&
+        this.isValidCredentialsJsonObject(existingScopedCredentials)
+      ) {
+        return
+      }
+      const credentialsJson = await this.readManagedCredentials(account)
+      if (!credentialsJson || !this.isValidCredentialsJsonObject(credentialsJson)) {
+        return
+      }
+      await writeActiveClaudeKeychainCredentials(credentialsJson, account.managedAuthPath)
+    } catch (error) {
+      console.warn(
+        '[claude-runtime-auth] Failed to seed scoped Keychain credentials for injected account:',
+        error
+      )
+    }
+  }
+
   private getDefaultAccountSelectionTarget(
     settings = this.store.getSettings()
   ): ClaudeAccountSelectionTarget {
@@ -737,7 +917,10 @@ export class ClaudeRuntimeAuthService {
       return target ?? { runtime: 'host' }
     }
     const defaultDistro = getDefaultWslDistro()
-    return defaultDistro ? { runtime: 'wsl', wslDistro: defaultDistro } : target
+    // Preserve other target fields (notably overrideAccountId) when filling in
+    // the concrete default distro — otherwise a distro-less WSL launch would
+    // drop its per-worktree account pin and fall back to global selection.
+    return defaultDistro ? { ...target, runtime: 'wsl', wslDistro: defaultDistro } : target
   }
 
   private async findManagedAccountForRuntimeCredentials(
@@ -1127,6 +1310,11 @@ export class ClaudeRuntimeAuthService {
         return null
       }
       if (process.platform === 'win32') {
+        const cacheKey = `${account.id}:${account.managedAuthPath}`
+        const cached = this.ownedWslAuthPathCache.get(cacheKey)
+        if (cached !== undefined) {
+          return cached
+        }
         try {
           const canonicalLinuxPath = execFileSync(
             'wsl.exe',
@@ -1151,7 +1339,13 @@ export class ClaudeRuntimeAuthService {
             ],
             { encoding: 'utf-8', timeout: 5000 }
           ).trim()
-          return canonicalLinuxPath ? toWindowsWslPath(canonicalLinuxPath, wslInfo.distro) : null
+          const resolved = canonicalLinuxPath
+            ? toWindowsWslPath(canonicalLinuxPath, wslInfo.distro)
+            : null
+          if (resolved) {
+            this.ownedWslAuthPathCache.set(cacheKey, resolved)
+          }
+          return resolved
         } catch {
           return null
         }
