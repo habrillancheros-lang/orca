@@ -194,4 +194,26 @@ describe('openMobileEmulatorTab', () => {
     expect(callRuntimeRpc).not.toHaveBeenCalled()
     expect(ensureSimulatorTab).not.toHaveBeenCalled()
   })
+
+  it('clears manual launch pending state when the simulator tab cannot be created', async () => {
+    vi.mocked(ensureSimulatorTab).mockReturnValue(null)
+
+    await expect(openMobileEmulatorTab('wt-1', { targetGroupId: 'group-1' })).resolves.toBeNull()
+
+    expect(callRuntimeRpc).not.toHaveBeenCalled()
+    expect(isManualSimulatorLaunchPending('wt-1')).toBe(false)
+  })
+
+  it('clears manual launch pending state when simulator tab creation throws', async () => {
+    vi.mocked(ensureSimulatorTab).mockImplementation(() => {
+      throw new Error('split group missing')
+    })
+
+    await expect(openMobileEmulatorTab('wt-1', { targetGroupId: 'group-1' })).rejects.toThrow(
+      'split group missing'
+    )
+
+    expect(callRuntimeRpc).not.toHaveBeenCalled()
+    expect(isManualSimulatorLaunchPending('wt-1')).toBe(false)
+  })
 })

@@ -75,12 +75,29 @@ export async function openMobileEmulatorTab(
   if (!alreadyLaunching) {
     beginManualSimulatorLaunch(worktreeId)
   }
-  const tabId = ensureSimulatorTab(worktreeId, {
-    placement: options.placement ?? 'rightSplit',
-    targetGroupId,
-    surfacePane: true
-  })
-  if (!tabId || alreadyLaunching) {
+  let tabId: string | null
+  try {
+    tabId = ensureSimulatorTab(worktreeId, {
+      placement: options.placement ?? 'rightSplit',
+      targetGroupId,
+      surfacePane: true
+    })
+  } catch (error) {
+    if (!alreadyLaunching) {
+      // Why: the duplicate-launch guard is set before tab creation; release it
+      // if tab creation fails before the attach/finally path owns cleanup.
+      finishManualSimulatorLaunch(worktreeId)
+    }
+    throw error
+  }
+  if (!tabId) {
+    if (!alreadyLaunching) {
+      // Why: see throw path above; a null tab means no attach will run.
+      finishManualSimulatorLaunch(worktreeId)
+    }
+    return null
+  }
+  if (alreadyLaunching) {
     return tabId
   }
   dispatchManualSimulatorLaunchStarted(worktreeId)
