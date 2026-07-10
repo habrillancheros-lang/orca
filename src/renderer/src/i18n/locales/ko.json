@@ -3986,7 +3986,9 @@
           "65a9820bd1": "Agent 상태",
           "219ebf1961": "브랜치 이름",
           "automation": "자동화",
-          "folderPathIdentity": "브랜치 / 폴더 경로"
+          "folderPathIdentity": "브랜치 / 폴더 경로",
+          "projectName": "프로젝트 이름",
+          "remoteHostname": "원격 호스트 이름"
         },
         "SshDisconnectedDialog": {
           "ca4a7892af": "연결 중...",
