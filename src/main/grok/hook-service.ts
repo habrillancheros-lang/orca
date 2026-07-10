@@ -1,7 +1,7 @@
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { SFTPWrapper } from 'ssh2'
 import type { AgentHookInstallState, AgentHookInstallStatus } from '../../shared/agent-hook-types'
+import { resolveGrokHomeDir } from '../../shared/grok-session-paths'
 import {
   buildManagedCommandHook,
   createManagedCommandMatcher,
@@ -21,31 +21,53 @@ import {
   writeManagedScriptRemote
 } from '../agent-hooks/installer-utils-remote'
 
+// Why: Grok's tool-event matcher is a real regex (see Grok hooks docs). Bare
+// `*` is not a valid "match all" pattern and can fail to load/match, so tool
+// lifecycle hooks never fire. `.*` matches every tool name (same as Command
+// Code's managed hooks).
+const GROK_TOOL_EVENT_MATCHER = '.*'
+
 const GROK_EVENTS = [
   { eventName: 'SessionStart', definition: { hooks: [{ type: 'command', command: '' }] } },
   { eventName: 'UserPromptSubmit', definition: { hooks: [{ type: 'command', command: '' }] } },
   { eventName: 'Stop', definition: { hooks: [{ type: 'command', command: '' }] } },
+  // Why: Grok can end a turn on API error without a normal Stop; without this
+  // the sidebar can stick on working (same rationale as Claude StopFailure).
+  { eventName: 'StopFailure', definition: { hooks: [{ type: 'command', command: '' }] } },
   { eventName: 'SessionEnd', definition: { hooks: [{ type: 'command', command: '' }] } },
   {
     eventName: 'PreToolUse',
-    definition: { matcher: '*', hooks: [{ type: 'command', command: '' }] }
+    definition: { matcher: GROK_TOOL_EVENT_MATCHER, hooks: [{ type: 'command', command: '' }] }
   },
   {
     eventName: 'PostToolUse',
-    definition: { matcher: '*', hooks: [{ type: 'command', command: '' }] }
+    definition: { matcher: GROK_TOOL_EVENT_MATCHER, hooks: [{ type: 'command', command: '' }] }
   },
   {
     eventName: 'PostToolUseFailure',
-    definition: { matcher: '*', hooks: [{ type: 'command', command: '' }] }
+    definition: { matcher: GROK_TOOL_EVENT_MATCHER, hooks: [{ type: 'command', command: '' }] }
   },
   { eventName: 'Notification', definition: { hooks: [{ type: 'command', command: '' }] } }
 ] as const
 
+/** Test seam: the matcher string written for Pre/Post tool lifecycle hooks. */
+export function getGrokToolEventMatcherForTests(): string {
+  return GROK_TOOL_EVENT_MATCHER
+}
+
 function getConfigPath(): string {
-  // Why: Grok loads trusted global hook files from ~/.grok/hooks/*.json. Keep
-  // Orca's managed entries in a dedicated file so user-authored hook files stay
-  // untouched and project-level trust is not required for status reporting.
-  return join(homedir(), '.grok', 'hooks', 'orca-status.json')
+  // Why: Grok loads trusted global hook files from $GROK_HOME/hooks/*.json
+  // (or ~/.grok when unset). Honor GROK_HOME so install/status match the same
+  // home Grok and transcript lookup use; keep Orca entries in a dedicated file
+  // so user-authored hook files stay untouched.
+  return join(resolveGrokHomeDir(), 'hooks', 'orca-status.json')
+}
+
+/** Remote Grok home under the guest login home (remote env is not probed). */
+function getRemoteGrokHome(remoteHome: string): string {
+  // Why: SFTP paths are always POSIX — never use host path.join here.
+  const home = remoteHome.replace(/\/+$/, '') || remoteHome
+  return `${home}/.grok`
 }
 
 function getManagedScriptFileName(): string {
@@ -215,7 +237,10 @@ export class GrokHookService {
 
   async installRemote(sftp: SFTPWrapper, remoteHome: string): Promise<AgentHookInstallStatus> {
     const home = remoteHome.replace(/\/$/, '')
-    const remoteConfigPath = `${home}/.grok/hooks/orca-status.json`
+    // Why: remote install has no guest GROK_HOME probe yet — place hooks under
+    // the guest login home's .grok tree (same layout as default local home).
+    // Do not apply the *local* process.env.GROK_HOME to remote paths.
+    const remoteConfigPath = `${getRemoteGrokHome(home)}/hooks/orca-status.json`
     const remoteScriptPath = `${home}/.orca/agent-hooks/grok-hook.sh`
     try {
       const config = await readHooksJsonRemote(sftp, remoteConfigPath)
