@@ -23,7 +23,7 @@ function renderPane(
 describe('AccountsPane', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en')
-    useAppStore.setState({ settingsSearchQuery: '' })
+    useAppStore.setState({ settingsSearchQuery: '', runtimeEnvironments: [] })
   })
 
   it('hides the WSL account location controls on platforms without WSL support', () => {
@@ -69,5 +69,23 @@ describe('AccountsPane', () => {
       /Mostrando cuentas para [Ee]ste dispositivo\. Las nuevas cuentas se agregan allí\./
     )
     expect(markup).not.toContain('This device')
+  })
+
+  it('shows remote-owned accounts with local sign-in actions disabled', () => {
+    useAppStore.setState({
+      runtimeEnvironments: [{ id: 'env-1', name: 'LXC1 Siteup' }] as never
+    })
+    const markup = renderPane({
+      ...getDefaultSettings('/tmp'),
+      activeRuntimeEnvironmentId: 'env-1'
+    })
+
+    expect(markup).toContain('Showing accounts managed by Remote server.')
+    const addAccountIndex = markup.indexOf('Add Account')
+    expect(addAccountIndex).toBeGreaterThan(0)
+    expect(markup.slice(markup.lastIndexOf('<button', addAccountIndex), addAccountIndex)).toContain(
+      'disabled=""'
+    )
+    expect(markup).not.toContain('Account location')
   })
 })
