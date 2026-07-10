@@ -21,6 +21,8 @@ vi.mock('./runner', () => ({
 import {
   addSparseWorktree,
   addWorktree,
+  _getWorktreeScanCacheSizesForTests,
+  _resetWorktreeScanCacheForTests,
   listWorktreeGraph,
   listWorktrees,
   moveWorktree,
@@ -32,6 +34,7 @@ import {
 describe('listWorktrees in-flight sharing', () => {
   beforeEach(() => {
     gitExecFileAsyncMock.mockReset()
+    _resetWorktreeScanCacheForTests()
   })
 
   // Later describes in this file assume a pristine mock (no global reset).
@@ -79,6 +82,54 @@ describe('listWorktrees in-flight sharing', () => {
     await Promise.all([listWorktrees('/repo-one'), listWorktrees('/repo-two')])
 
     expect(gitExecFileAsyncMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retain scan generations after mutations without active scans', async () => {
+    gitExecFileAsyncMock.mockResolvedValue({ stdout: '' })
+
+    await moveWorktree('/repo-one', '/repo-one-old', '/repo-one-new')
+    await moveWorktree('/repo-two', '/repo-two-old', '/repo-two-new')
+
+    expect(_getWorktreeScanCacheSizesForTests()).toEqual({ inFlight: 0, generations: 0 })
+  })
+
+  it('keeps mutation generations only until stale shared scans settle', async () => {
+    let resolveStaleScan: (() => void) | undefined
+    let listCalls = 0
+    gitExecFileAsyncMock.mockImplementation((args: string[]) => {
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        listCalls += 1
+        if (listCalls === 1) {
+          return new Promise((resolve) => {
+            resolveStaleScan = () =>
+              resolve({
+                stdout: 'worktree /repo\nHEAD stale\nbranch refs/heads/main\n'
+              })
+          })
+        }
+        return Promise.resolve({
+          stdout: 'worktree /repo-new\nHEAD fresh\nbranch refs/heads/main\n'
+        })
+      }
+      return Promise.resolve({ stdout: '' })
+    })
+
+    const staleScan = listWorktrees('/repo')
+    expect(resolveStaleScan).toBeDefined()
+
+    await moveWorktree('/repo', '/repo-old', '/repo-new')
+    expect(_getWorktreeScanCacheSizesForTests()).toEqual({ inFlight: 1, generations: 1 })
+
+    const freshScan = listWorktrees('/repo')
+    expect(_getWorktreeScanCacheSizesForTests()).toEqual({ inFlight: 2, generations: 1 })
+
+    resolveStaleScan?.()
+    const [staleResult, freshResult] = await Promise.all([staleScan, freshScan])
+
+    expect(staleResult[0]?.path).toBe('/repo')
+    expect(freshResult[0]?.path).toBe('/repo-new')
+    expect(listCalls).toBe(2)
+    expect(_getWorktreeScanCacheSizesForTests()).toEqual({ inFlight: 0, generations: 0 })
   })
 
   it('does not share scans for callers with an AbortSignal', async () => {
