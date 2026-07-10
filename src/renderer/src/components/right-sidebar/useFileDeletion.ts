@@ -7,6 +7,7 @@ import { getConnectionId } from '@/lib/connection-context'
 import { useShortcutLabel } from '@/hooks/useShortcutLabel'
 import { findWorktreeById } from '@/store/slices/worktree-helpers'
 import { isPathEqualOrDescendant } from './file-explorer-paths'
+import { runBatchDeletion, selectDeletionRoots } from './file-explorer-batch-deletion'
 import type { TreeNode } from './file-explorer-types'
 import {
   requestEditorFileSave,
@@ -54,31 +55,47 @@ export function useFileDeletion({
   // node don't issue duplicate IPC calls; the map is a ref to avoid re-renders.
   const inFlightRef = useRef<Set<string>>(new Set())
 
-  const runDelete = useCallback(
-    async (node: TreeNode): Promise<boolean> => {
-      if (inFlightRef.current.has(node.path)) {
-        return false
-      }
-      inFlightRef.current.add(node.path)
-
-      const connectionId = getConnectionId(activeWorktreeId ?? null) ?? undefined
-      const state = useAppStore.getState()
-      const worktree = activeWorktreeId
-        ? findWorktreeById(state.worktreesByRepo, activeWorktreeId)
-        : null
-      const fileContext = {
+  const getDeletionContext = useCallback(() => {
+    const connectionId = getConnectionId(activeWorktreeId ?? null) ?? undefined
+    const state = useAppStore.getState()
+    const worktree = activeWorktreeId
+      ? findWorktreeById(state.worktreesByRepo, activeWorktreeId)
+      : null
+    return {
+      connectionId,
+      fileContext: {
         settings: state.settings,
         worktreeId: activeWorktreeId,
         worktreePath: worktree?.path ?? null,
         connectionId
       }
+    }
+  }, [activeWorktreeId])
+
+  const isRemoteDeletion = useCallback(
+    (node: TreeNode): boolean => {
+      const { connectionId, fileContext } = getDeletionContext()
+      return connectionId !== undefined || isRemoteRuntimeFileOperation(fileContext, node.path)
+    },
+    [getDeletionContext]
+  )
+
+  const runDelete = useCallback(
+    async (node: TreeNode, options?: { skipConfirmation?: boolean }): Promise<boolean> => {
+      if (inFlightRef.current.has(node.path)) {
+        return false
+      }
+      inFlightRef.current.add(node.path)
+
+      const { connectionId, fileContext } = getDeletionContext()
       const isRemote =
         connectionId !== undefined || isRemoteRuntimeFileOperation(fileContext, node.path)
 
       try {
         // Why: remote deletes bypass OS Trash, and undo cannot recover
-        // directories or unreadable files.
-        if (isRemote) {
+        // directories or unreadable files. Batch deletes confirm once up
+        // front instead, so they skip the per-node prompt.
+        if (isRemote && !options?.skipConfirmation) {
           const confirmed = await confirm({
             title: translate(
               'auto.components.right.sidebar.useFileDeletion.d979a4fbb5',
@@ -206,7 +223,7 @@ export function useFileDeletion({
         inFlightRef.current.delete(node.path)
       }
     },
-    [activeWorktreeId, closeFile, confirm, isWindows, openFiles, refreshDir]
+    [activeWorktreeId, closeFile, confirm, getDeletionContext, isWindows, openFiles, refreshDir]
   )
 
   const requestDelete = useCallback(
@@ -230,29 +247,39 @@ export function useFileDeletion({
         requestDelete(nodes[0])
         return
       }
-      // Why: skip descendants of other selected directories — deleting a parent
-      // already removes the child, and issuing both requests races on the
-      // now-missing path and produces spurious errors.
-      const roots = nodes.filter(
-        (n) =>
-          !nodes.some(
-            (other) =>
-              other !== n && other.isDirectory && isPathEqualOrDescendant(n.path, other.path)
-          )
-      )
-      // Why: process sequentially in the caller's tree order so each delete
-      // fully settles before the next begins — this avoids concurrent writes
-      // to the same parent directory and makes failure toasts deterministic.
-      // Selection is cleared once after the entire batch settles rather than
-      // per-node, so no concurrent completion can restore a partial stale set.
+      const roots = selectDeletionRoots(nodes)
+      // Why: selection is cleared once after the entire batch settles rather
+      // than per-node, so no concurrent completion can restore a partial
+      // stale set.
       void (async () => {
-        const deletedRoots: TreeNode[] = []
-        for (const node of roots) {
-          if (await runDelete(node)) {
-            deletedRoots.push(node)
-          }
-        }
-        if (deletedRoots.length === 0) {
+        const deletedRoots = await runBatchDeletion({
+          roots,
+          // Why: only remote deletes confirm at all — local deletes go to the
+          // OS Trash and stay prompt-free in batches too.
+          needsConfirmation: roots.some(isRemoteDeletion),
+          confirmBatch: () =>
+            confirm({
+              // Why: count the full selection, not the filtered roots —
+              // deleting a folder still deletes the selected children inside
+              // it, and the prompt should match what the user sees selected.
+              title: translate(
+                'auto.components.right.sidebar.useFileDeletion.af1270b90d',
+                'Permanently delete {{count}} items?',
+                { count: nodes.length }
+              ),
+              description: translate(
+                'auto.components.right.sidebar.useFileDeletion.dd029aa5cd',
+                'This permanently deletes the selected items and any directory contents on the remote host. This cannot be undone.'
+              ),
+              confirmLabel: translate(
+                'auto.components.right.sidebar.useFileDeletion.92276aceb7',
+                'Delete'
+              ),
+              confirmVariant: 'destructive'
+            }),
+          deleteNode: (node) => runDelete(node, { skipConfirmation: true })
+        })
+        if (deletedRoots === null || deletedRoots.length === 0) {
           return
         }
         setSelectedPaths(
@@ -267,7 +294,7 @@ export function useFileDeletion({
         )
       })()
     },
-    [runDelete, requestDelete, setSelectedPaths]
+    [confirm, isRemoteDeletion, runDelete, requestDelete, setSelectedPaths]
   )
 
   return useMemo(
