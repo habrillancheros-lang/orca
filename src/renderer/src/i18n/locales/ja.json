@@ -455,6 +455,14 @@
               "human": "人間的なコメントはありません。",
               "all": "コメントはまだありません。"
             }
+          },
+          "scope": {
+            "feedback": "Feedback",
+            "all": "All",
+            "empty": {
+              "feedback": "No review feedback.",
+              "all": "No comments yet."
+            }
           }
         }
       },
