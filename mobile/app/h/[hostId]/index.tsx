@@ -45,6 +45,7 @@ import type { RpcSuccess } from '../../../src/transport/types'
 import { StatusDot } from '../../../src/components/StatusDot'
 import { NewWorktreeModalController } from '../../../src/components/NewWorktreeModalController'
 import { NewWorkspaceFab, FAB_SIZE } from '../../../src/components/NewWorkspaceFab'
+import { AddProjectIconButton, AddProjectModal } from '../../../src/components/AddProjectModal'
 import { MobileRepoIcon } from '../../../src/components/MobileRepoIcon'
 import { WorktreeListRow } from '../../../src/components/WorktreeListRow'
 import { useNow } from '../../../src/hooks/use-now'
@@ -181,6 +182,7 @@ export function HostScreen({
   const [showSortPicker, setShowSortPicker] = useState(false)
   const [showGroupPicker, setShowGroupPicker] = useState(false)
   const [showFilterModal, setShowFilterModal] = useState(false)
+  const [showAddProject, setShowAddProject] = useState(false)
   const [actionTarget, setActionTarget] = useState<Worktree | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<Worktree | null>(null)
   const [confirmRemoveHost, setConfirmRemoveHost] = useState(false)
@@ -1007,6 +1009,12 @@ export function HostScreen({
                 />
               </Pressable>
 
+              <AddProjectIconButton
+                style={styles.embeddedToolbarIconButton}
+                connected={connState === 'connected'}
+                onPress={() => setShowAddProject(true)}
+              />
+
               <Pressable
                 style={[
                   styles.embeddedToolbarIconButton,
@@ -1100,6 +1108,12 @@ export function HostScreen({
                 color={connState === 'connected' ? colors.textSecondary : colors.textMuted}
               />
             </Pressable>
+
+            <AddProjectIconButton
+              style={styles.searchToggle}
+              connected={connState === 'connected'}
+              onPress={() => setShowAddProject(true)}
+            />
 
             <Pressable style={styles.searchToggle} onPress={() => setShowSearch((s) => !s)}>
               {showSearch ? (
@@ -1416,6 +1430,15 @@ export function HostScreen({
         destructive
         onConfirm={() => void handleRemoveHost()}
         onCancel={() => setConfirmRemoveHost(false)}
+      />
+
+      <AddProjectModal
+        visible={showAddProject}
+        client={client}
+        onClose={() => setShowAddProject(false)}
+        // Why: workspace sections come from worktree.ps, not repo.list; refresh
+        // both so the added project appears without waiting for the next poll.
+        onAdded={() => void Promise.all([fetchWorktrees(), fetchRepoMetadata({ force: true })])}
       />
 
       <NewWorktreeModalController
