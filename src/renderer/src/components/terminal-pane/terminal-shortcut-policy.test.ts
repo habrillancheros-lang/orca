@@ -104,6 +104,21 @@ describe('resolveTerminalShortcutAction', () => {
     })
   })
 
+  it('uses the Windows sequence for a Windows PTY reached from macOS', () => {
+    expect(
+      resolveTerminalShortcutAction(
+        event({ key: 'Enter', code: 'Enter', shiftKey: true }),
+        true,
+        'false',
+        0,
+        false,
+        undefined,
+        undefined,
+        () => true
+      )
+    ).toEqual({ type: 'sendInput', data: '\x1b\r' })
+  })
+
   it('forwards Ctrl+Enter as the kitty CSI-u chord so TUIs can cue instead of send', () => {
     // Why: xterm.js collapses Ctrl+Enter to a bare CR; intercept upstream and
     // emit the kitty sequence (modifier code 5 = Ctrl) so probing TUIs receive
