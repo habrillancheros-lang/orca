@@ -1,5 +1,9 @@
 import * as path from 'node:path'
 import type { RemoveWorktreeResult } from '../shared/types'
+import {
+  assertWorktreeRemovalForcePermissions,
+  assertWorktreeUnlockedForRemoval
+} from '../shared/worktree-removal'
 import { deleteAlreadyMergedRelayBranchAfterSafeDeleteFailure } from './git-handler-branch-cleanup'
 import type { GitExec } from './git-handler-ops'
 import { isUnsupportedWorktreeListZError, parseWorktreeList } from './git-handler-utils'
@@ -8,6 +12,8 @@ type RelayWorktreeInfo = {
   path: string
   branch?: string
   head?: string
+  locked?: boolean
+  lockReason?: string
 }
 
 function getErrorText(error: unknown): string {
@@ -79,7 +85,9 @@ function normalizeRelayWorktrees(worktrees: Record<string, unknown>[]): RelayWor
     .map((worktree) => ({
       path: typeof worktree.path === 'string' ? worktree.path : '',
       head: typeof worktree.head === 'string' ? worktree.head : undefined,
-      branch: typeof worktree.branch === 'string' ? worktree.branch : undefined
+      branch: typeof worktree.branch === 'string' ? worktree.branch : undefined,
+      locked: worktree.locked === true ? true : undefined,
+      lockReason: typeof worktree.lockReason === 'string' ? worktree.lockReason : undefined
     }))
     .filter((worktree) => worktree.path.length > 0)
 }
@@ -152,8 +160,10 @@ export async function removeWorktreeOp(
 ): Promise<RemoveWorktreeResult> {
   const worktreePath = params.worktreePath as string
   const force = params.force as boolean | undefined
+  const overrideLock = params.overrideLock === true
   const deleteBranch = params.deleteBranch !== false
   const forceBranchDelete = params.forceBranchDelete === true
+  assertWorktreeRemovalForcePermissions(force === true, overrideLock)
 
   let repoPath = worktreePath
   try {
@@ -173,8 +183,14 @@ export async function removeWorktreeOp(
   const branchName = normalizeLocalBranchRef(removedWorktree?.branch ?? '')
   const branchHead = removedWorktree?.head ?? ''
 
+  assertWorktreeUnlockedForRemoval(removedWorktree, overrideLock)
+
   const args = ['worktree', 'remove']
-  if (force) {
+  if (overrideLock) {
+    // Why: mirror local deletion semantics; a second force is reserved for
+    // the explicit lock-recovery action, not ordinary dirty-file deletion.
+    args.push('--force', '--force')
+  } else if (force) {
     args.push('--force')
   }
   args.push(worktreePath)
